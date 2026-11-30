@@ -1,4 +1,4 @@
-// Menu bar rings for Claude Code and Codex: outer arc = 5 h window, inner arc = week.
+// One menu bar icon for Claude Code and Codex: per provider a logo and two bars (top = 5 h window, bottom = week).
 // Template images, so macOS tints them black/white by itself. One self-contained binary.
 //
 //   ai-usage-bar                      run the menu bar app
@@ -89,7 +89,7 @@ let defaultConfig = """
 {
   "providers": ["claude", "codex"],
   "refreshSeconds": 300,
-  "showLabels": true,
+  "showLogos": true,
   "show": "left"
 }
 """
@@ -101,27 +101,56 @@ func loadConfig() -> [String: Any] {  // missing or broken file -> defaults
 }
 
 // MARK: icon
-/// `five` / `week`: how much of each ring to fill, 0...100 (nil = unknown, track only).
-func ringIcon(five: Double?, week: Double?) -> NSImage {
-    let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-        let c = NSPoint(x: 9, y: 9)
-        func ring(_ r: CGFloat, _ fill: Double?) {
-            let track = NSBezierPath()
-            track.appendArc(withCenter: c, radius: r, startAngle: 0, endAngle: 360)
-            track.lineWidth = 2
-            NSColor.black.withAlphaComponent(0.25).setStroke()
-            track.stroke()
-            guard let fill = fill, fill > 0 else { return }
-            let arc = NSBezierPath()
-            arc.appendArc(withCenter: c, radius: r, startAngle: 90,
-                          endAngle: 90 - 360 * CGFloat(min(fill, 100)) / 100, clockwise: true)
-            arc.lineWidth = 2
-            arc.lineCapStyle = .round
-            NSColor.black.setStroke()
-            arc.stroke()
+struct Reading { let key: String; let five: Double?; let week: Double? }  // fill 0...100, nil = unknown
+
+/// Simplified monochrome marks (~10 pt) so the two providers can be told apart without text.
+func drawLogo(_ key: String, at c: NSPoint) {
+    NSColor.black.set()
+    if key == "claude" {  // spark: irregular rays
+        let lengths: [CGFloat] = [4.8, 3.4, 4.2, 3.2, 4.9, 3.5, 4.4, 3.1, 4.7, 3.3, 4.1, 3.6]
+        for (i, len) in lengths.enumerated() {
+            let a = CGFloat(i) * .pi / 6
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: c.x + 0.8 * cos(a), y: c.y + 0.8 * sin(a)))
+            p.line(to: NSPoint(x: c.x + len * cos(a), y: c.y + len * sin(a)))
+            p.lineWidth = 1.3
+            p.lineCapStyle = .round
+            p.stroke()
         }
-        ring(7.5, five)
-        ring(4.5, week)
+    } else {  // blossom: six interlocking petals
+        for k in 0..<6 {
+            let p = NSBezierPath(roundedRect: NSRect(x: -1.2, y: 0.4, width: 2.4, height: 4.4), xRadius: 1.2, yRadius: 1.2)
+            var t = AffineTransform(translationByX: c.x, byY: c.y)
+            t.rotate(byDegrees: CGFloat(k) * 60)
+            p.transform(using: t)
+            p.lineWidth = 0.9
+            p.stroke()
+        }
+    }
+}
+
+/// One image for everything: per provider [logo] + two bars (top = 5 h, bottom = week).
+func barsIcon(_ readings: [Reading], logos: Bool) -> NSImage {
+    let logoW: CGFloat = 11, barW: CGFloat = 14, barH: CGFloat = 4, gap: CGFloat = 2, group: CGFloat = 7
+    let each = (logos ? logoW + gap : 0) + barW
+    let width = each * CGFloat(readings.count) + group * CGFloat(max(0, readings.count - 1))
+    let img = NSImage(size: NSSize(width: width, height: 18), flipped: false) { _ in
+        var x: CGFloat = 0
+        for r in readings {
+            if logos {
+                drawLogo(r.key, at: NSPoint(x: x + logoW / 2, y: 9))
+                x += logoW + gap
+            }
+            for (y, fill) in [(CGFloat(10), r.five), (CGFloat(4), r.week)] {
+                NSColor.black.withAlphaComponent(0.25).setFill()
+                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: barW, height: barH), xRadius: 2, yRadius: 2).fill()
+                guard let f = fill, f > 0 else { continue }
+                NSColor.black.setFill()
+                let w = max(barH, barW * CGFloat(min(f, 100)) / 100)  // a tiny value still shows as a dot
+                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: barH), xRadius: 2, yRadius: 2).fill()
+            }
+            x += barW + group
+        }
         return true
     }
     img.isTemplate = true
@@ -130,9 +159,10 @@ func ringIcon(five: Double?, week: Double?) -> NSImage {
 
 // MARK: app
 final class Bar: NSObject {
-    var items: [String: NSStatusItem] = [:]
+    var item: NSStatusItem?
     var keys: [String] = []
     var showUsed = false
+    var logos = true
     var timer: Timer?
     var last: [String: [Double?]] = [:]  // last good reading per provider, kept when a refresh fails (e.g. HTTP 429)
     var stale: Set<String> = []
@@ -143,22 +173,15 @@ final class Bar: NSObject {
     }
 
     @objc func reload() {
-        items.values.forEach { NSStatusBar.system.removeStatusItem($0) }
-        items = [:]
         let cfg = loadConfig()
         keys = (cfg["providers"] as? [String] ?? allProviders).filter { providers[$0] != nil }
         showUsed = (cfg["show"] as? String) == "used"
-        let labels = cfg["showLabels"] as? Bool ?? true
-        for key in keys.reversed() {  // first item created sits rightmost
-            let it = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            it.button?.image = ringIcon(five: nil, week: nil)
-            it.button?.imagePosition = labels ? .imageLeft : .imageOnly
-            it.button?.title = labels ? providers[key]!.tag : ""
-            items[key] = it
-        }
+        logos = cfg["showLogos"] as? Bool ?? true
+        if item == nil { item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
         timer?.invalidate()
         let every = max(60, cfg["refreshSeconds"] as? Double ?? 300)  // floor: don't hammer the APIs
         timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { [weak self] _ in self?.refresh() }
+        render()
         refresh()
     }
 
@@ -171,7 +194,7 @@ final class Bar: NSObject {
                 for (k, v) in data {
                     if v.contains(where: { $0 != nil }) { self.last[k] = v } else if self.last[k] != nil { self.stale.insert(k) }
                 }
-                self.render(self.last)
+                self.render()
             }
         }
     }
@@ -186,26 +209,31 @@ final class Bar: NSObject {
 
     @objc func quit() { NSApp.terminate(nil) }
 
-    func render(_ data: [String: [Double?]]) {
+    func render() {
         func fill(_ used: Double?) -> Double? { used.map { showUsed ? min(100, $0) : max(0, 100 - $0) } }
         func text(_ f: Double?) -> String { f.map { "\(Int($0.rounded())) % \(showUsed ? "used" : "left")" } ?? "?" }
+        let menu = NSMenu()
+        var readings: [Reading] = []
+        var tips: [String] = []
         for key in keys {
-            let u = data[key] ?? [nil, nil]
+            let u = last[key] ?? [nil, nil]
             let five = fill(u.first ?? nil), week = fill(u.last ?? nil)
             let name = providers[key]!.name
-            items[key]?.button?.image = ringIcon(five: five, week: week)
-            items[key]?.button?.toolTip = "\(name): 5 h \(text(five)) · week \(text(week))" + (stale.contains(key) ? " (last known, refresh failed)" : "")
-            let m = NSMenu()
-            m.addItem(withTitle: name, action: nil, keyEquivalent: "")
-            m.addItem(withTitle: "5 h: \(text(five))", action: nil, keyEquivalent: "")
-            m.addItem(withTitle: "Week: \(text(week))", action: nil, keyEquivalent: "")
-            m.addItem(.separator())
-            for (title, sel, key) in [("Refresh", #selector(refresh), "r"), ("Open config…", #selector(openConfig), ","),
-                                      ("Reload config", #selector(reload), ""), ("Quit", #selector(quit), "q")] {
-                m.addItem(withTitle: title, action: sel, keyEquivalent: key).target = self
-            }
-            items[key]?.menu = m
+            readings.append(Reading(key: key, five: five, week: week))
+            tips.append("\(name): 5 h \(text(five)) · week \(text(week))" + (stale.contains(key) ? " (last known)" : ""))
+            if menu.items.count > 0 { menu.addItem(.separator()) }
+            menu.addItem(withTitle: name, action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "5 h: \(text(five))", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "Week: \(text(week))", action: nil, keyEquivalent: "")
         }
+        menu.addItem(.separator())
+        for (title, sel, key) in [("Refresh", #selector(refresh), "r"), ("Open config…", #selector(openConfig), ","),
+                                  ("Reload config", #selector(reload), ""), ("Quit", #selector(quit), "q")] {
+            menu.addItem(withTitle: title, action: sel, keyEquivalent: key).target = self
+        }
+        item?.button?.image = barsIcon(readings, logos: logos)
+        item?.button?.toolTip = tips.joined(separator: "\n")
+        item?.menu = menu
     }
 }
 
@@ -219,13 +247,15 @@ case "--test":
     check(fmt("CX", [100, nil]) == "CX 0·?", "unknown")
     check(fmt("CX", [120, 16]) == "CX 0·84", "never negative")
     print("ok")
-case "--png":  // dump a big preview of the icon
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 144, pixelsHigh: 144, bitsPerSample: 8,
+case "--png":  // dump an 8x preview of the icon
+    let icon = barsIcon([Reading(key: "claude", five: 100, week: 25), Reading(key: "codex", five: 40, week: 84)], logos: true)
+    let w = Int(icon.size.width) * 8, h = Int(icon.size.height) * 8
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    ringIcon(five: 100, week: 25).draw(in: NSRect(x: 0, y: 0, width: 144, height: 144))
+    icon.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
     NSGraphicsContext.restoreGraphicsState()
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/rings.png"))
 case "--print":

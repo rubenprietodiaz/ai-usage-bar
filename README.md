@@ -2,12 +2,12 @@
 
 Tiny macOS menu bar app that shows how much of your **Claude Code** and **Codex** subscription limits you have left.
 
-Each provider gets one icon with two concentric arcs:
+One menu bar icon, with Claude and Codex shown side by side. Each has a monochrome mark (Claude spark / OpenAI blossom) and two bars; these are drawn in-app, not official brand asset files. Set `showLogos` to `false` for just the bars, with no text labels:
 
-* **outer arc**: the 5-hour window
-* **inner arc**: the weekly window
+* **top bar**: the 5-hour window
+* **bottom bar**: the weekly window
 
-A full arc means 100 % left; it shrinks clockwise from 12 o'clock as you spend it. The icons are template images, so macOS draws them black or white to match the menu bar. Click an icon for exact numbers, refresh, and settings.
+A full bar means 100 % left; it shrinks as you spend it. The icon is a template image, so macOS draws it black or white to match the menu bar. Click it for exact numbers, refresh, and settings.
 
 ## Requirements
 
@@ -22,17 +22,17 @@ make install      # builds and copies the single ai-usage-bar binary to ~/.local
 ai-usage-bar &    # or: make login   (also starts it at every login; make logout undoes it)
 ```
 
-The first time, macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. Choose **Always Allow**, otherwise the Claude icon stays empty.
+The first time, macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. Choose **Always Allow**, otherwise the Claude bars stay empty.
 
 ## Configure
 
-Click an icon → **Open config…** (creates `~/.config/ai-usage-bar/config.json`), edit it, then **Reload config**.
+Click the icon → **Open config…** (creates `~/.config/ai-usage-bar/config.json`), edit it, then **Reload config**.
 
 ```json
 {
   "providers": ["claude", "codex"],
   "refreshSeconds": 300,
-  "showLabels": true,
+  "showLogos": true,
   "show": "left"
 }
 ```
@@ -41,8 +41,8 @@ Click an icon → **Open config…** (creates `~/.config/ai-usage-bar/config.jso
 |:---|:---|:---|
 | `providers` | `["claude", "codex"]` | Which providers to show, left to right. Use one to hide the other. |
 | `refreshSeconds` | `300` | Polling interval. Values under 60 are raised to 60. |
-| `showLabels` | `true` | Show `CL` / `CX` next to the icon. `false` gives icon only. |
-| `show` | `"left"` | `"left"` fills the arcs with what remains, `"used"` with what you have spent. |
+| `showLogos` | `true` | Show each provider's logo before its bars. `false` gives bars only (same order as `providers`). |
+| `show` | `"left"` | `"left"` fills the bars with what remains, `"used"` with what you have spent. |
 
 A missing or invalid file falls back to the defaults.
 
@@ -58,10 +58,10 @@ ai-usage-bar --print claude    # CL 100·2
 ## Caveats
 
 * **Undocumented endpoints.** Claude: `api.anthropic.com/api/oauth/usage`. Codex: `chatgpt.com/backend-api/wham/usage`. They work today and can change or break without notice.
-* **Your tokens stay local.** The app reads the existing CLI credentials (Keychain for Claude, `~/.codex/auth.json` for Codex) and only sends them to Anthropic / OpenAI respectively. It never refreshes them: if a token has expired, the arcs show as empty until you use `claude` or `codex` once. This avoids rotating a refresh token behind the CLI's back.
+* **Your tokens stay local.** The app reads the existing CLI credentials (Keychain for Claude, `~/.codex/auth.json` for Codex) and only sends them to Anthropic / OpenAI respectively. It never refreshes them: if a token has expired, the bars show as empty until you use `claude` or `codex` once. This avoids rotating a refresh token behind the CLI's back.
 * **User-Agent.** Anthropic's usage endpoint returns HTTP 429 to unknown User-Agents, so the app sends `claude-code/2.1.322` (it only reads your own account's usage with your own token). If that stops working, bump the version string in `claudeUsage()`.
 * **Rate limits.** Anthropic's usage endpoint answers HTTP 429 if polled too often. On any failed refresh the app keeps the last good reading (tooltip says so) and tries again at the next interval; don't set `refreshSeconds` too low.
-* **Any failure looks the same** (`?` / empty arcs). Run `ai-usage-bar --print` in a terminal to see the error on stderr.
+* **Any failure looks the same** (`?` / empty bars). Run `ai-usage-bar --print` in a terminal to see the error on stderr.
 * The numbers are account-wide, so they include usage outside the CLIs.
 * Not affiliated with Anthropic or OpenAI.
 
