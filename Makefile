@@ -3,7 +3,8 @@ AGENT  := $(HOME)/Library/LaunchAgents/com.github.ai-usage-bar.plist
 
 build:
 	mkdir -p build
-	swiftc -O -swift-version 5 src/main.swift -o build/ai-usage-bar
+	python3 scripts/embed_assets.py build/BrandMarks.swift
+	swiftc -O -swift-version 5 src/main.swift build/BrandMarks.swift -o build/ai-usage-bar
 
 test: build
 	build/ai-usage-bar --test

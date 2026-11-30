@@ -2,12 +2,12 @@
 
 Tiny macOS menu bar app that shows how much of your **Claude Code** and **Codex** subscription limits you have left.
 
-One menu bar icon, with Claude and Codex shown side by side. Each has a monochrome mark (Claude spark / OpenAI blossom) and two bars; these are drawn in-app, not official brand asset files. Set `showLogos` to `false` for just the bars, with no text labels:
+One menu bar icon, with Claude and Codex shown side by side. Each has its app's actual mark (Claude spark / Codex cloud-terminal symbol) and two bars. The transparent marks are embedded into the binary, and macOS adapts them to light/dark menu bars. Set `showLogos` to `false` for just the bars, with no text labels:
 
 * **top bar**: the 5-hour window
 * **bottom bar**: the weekly window
 
-A full bar means 100 % left; it shrinks as you spend it. The icon is a template image, so macOS draws it black or white to match the menu bar. Click it for exact numbers, refresh, and settings.
+A full bar means 100 % left; it shrinks as you spend it. The icon is a template image, so macOS draws it black or white to match the menu bar. Click it for exact numbers, refresh, and settings. When all enabled providers are blocked and their reset times are known, the title shows the time until the earliest one becomes usable. In a provider menu, if both its 5-hour and weekly windows are exhausted, the reset is the later one, since both must clear.
 
 ## Requirements
 
@@ -68,10 +68,10 @@ ai-usage-bar --print claude    # CL 100·2
 ## Development
 
 ```sh
-make test     # formatting self-check + renders the icon to /tmp/rings.png
+make test     # logic checks + renders the icon to /tmp/rings.png
 ```
 
-The whole app is a single file, `src/main.swift`, with no dependencies.
+The build embeds both transparent PNG brand marks into the executable, so the installed app remains a single binary with no runtime asset dependencies. The third-party marks are product trademarks and are not covered by the MIT license.
 
 ## License
 

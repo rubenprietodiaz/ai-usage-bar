@@ -30,58 +30,155 @@ func httpGet(_ url: String, _ headers: [String: String]) -> [String: Any]? {
     return out
 }
 
-/// Reads `d[window]["field"]` for each window name, as a percentage.
-func percents(_ d: [String: Any], _ windows: [String], _ field: String) -> [Double?] {
-    windows.map { (d[$0] as? [String: Any])?[field] as? Double }
+struct UsageWindow {
+    let used: Double?
+    let resetAt: Date?
 }
 
-func claudeUsage() -> [Double?] {
+struct UsageSnapshot {
+    let five: UsageWindow
+    let week: UsageWindow
+    let limited: Bool
+    let nextAvailable: Date?
+    let blockedBy: String?
+
+    init(five: UsageWindow, week: UsageWindow, serverLimited: Bool? = nil, now: Date = Date()) {
+        self.five = five
+        self.week = week
+        let windows = [("5 h", five), ("week", week)]
+        let exhausted = windows.filter { ($0.1.used ?? 0) >= 100 }
+        limited = (serverLimited ?? false) || !exhausted.isEmpty
+        let blockers = exhausted.isEmpty && limited
+            ? windows.filter { ($0.1.resetAt ?? .distantPast) > now }
+            : exhausted
+        let missingResetOnExhaustedWindow = exhausted.contains { $0.1.resetAt == nil }
+        let resets = blockers.compactMap { $0.1.resetAt }
+        nextAvailable = !missingResetOnExhaustedWindow && resets.count == blockers.count
+            ? (exhausted.isEmpty && limited ? resets.min() : resets.max())
+            : nil
+        blockedBy = exhausted.isEmpty ? nil : blockers.map(\.0).joined(separator: " + ")
+    }
+}
+
+func resetDate(_ value: Any?) -> Date? {
+    if let n = number(value) { return Date(timeIntervalSince1970: n) }
+    guard let text = value as? String else { return nil }
+    if let seconds = Double(text) { return Date(timeIntervalSince1970: seconds) }
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return iso.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+}
+
+func number(_ value: Any?) -> Double? {
+    if let n = value as? NSNumber { return n.doubleValue }
+    return value as? Double
+}
+
+func usageWindow(_ raw: Any?, percentKey: String, now: Date = Date()) -> UsageWindow {
+    let d = raw as? [String: Any] ?? [:]
+    let reset = resetDate(d["resets_at"] ?? d["reset_at"])
+        ?? number(d["reset_after_seconds"]).map { now.addingTimeInterval($0) }
+    return UsageWindow(used: number(d[percentKey]), resetAt: reset)
+}
+
+func codexWindows(_ rateLimit: [String: Any], now: Date = Date()) -> (five: UsageWindow, week: UsageWindow) {
+    var five: UsageWindow?
+    var week: UsageWindow?
+    for (name, fallback) in [("primary_window", "five"), ("secondary_window", "week")] {
+        guard let raw = rateLimit[name] as? [String: Any] else { continue }
+        let window = usageWindow(raw, percentKey: "used_percent", now: now)
+        if let seconds = number(raw["limit_window_seconds"]) {
+            if seconds >= 172_800 { week = window } else { five = window }
+        } else if fallback == "five" {
+            five = window
+        } else {
+            week = window
+        }
+    }
+    return (five ?? UsageWindow(used: nil, resetAt: nil), week ?? UsageWindow(used: nil, resetAt: nil))
+}
+
+func claudeUsage() -> UsageSnapshot? {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
     p.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
     let pipe = Pipe()
     p.standardOutput = pipe
     p.standardError = FileHandle.nullDevice
-    guard (try? p.run()) != nil else { return [nil, nil] }
+    guard (try? p.run()) != nil else { return nil }
     let raw = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     guard p.terminationStatus == 0,
           let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
           let tok = (obj["claudeAiOauth"] as? [String: Any])?["accessToken"] as? String else {
         warn("claude: no credentials in Keychain (run `claude`, then /login; allow access)")
-        return [nil, nil]
+        return nil
     }
     guard let d = httpGet("https://api.anthropic.com/api/oauth/usage",
                           ["Authorization": "Bearer \(tok)", "anthropic-beta": "oauth-2025-04-20",
                            // The endpoint answers HTTP 429 to unknown User-Agents but not to Claude Code's own.
-                           "User-Agent": "claude-code/2.1.322"]) else { return [nil, nil] }
-    return percents(d, ["five_hour", "seven_day"], "utilization")
+                           "User-Agent": "claude-code/2.1.322"]) else { return nil }
+    return UsageSnapshot(five: usageWindow(d["five_hour"], percentKey: "utilization"),
+                         week: usageWindow(d["seven_day"], percentKey: "utilization"))
 }
 
-func codexUsage() -> [Double?] {
+func codexUsage() -> UsageSnapshot? {
     let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/auth.json")
     guard let data = try? Data(contentsOf: url),
           let t = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["tokens"] as? [String: Any],
           let tok = t["access_token"] as? String, let acc = t["account_id"] as? String else {
         warn("codex: no ~/.codex/auth.json (run `codex login`)")
-        return [nil, nil]
+        return nil
     }
     guard let d = httpGet("https://chatgpt.com/backend-api/wham/usage",
                           ["Authorization": "Bearer \(tok)", "ChatGPT-Account-Id": acc]),
-          let rl = d["rate_limit"] as? [String: Any] else { return [nil, nil] }
-    return percents(rl, ["primary_window", "secondary_window"], "used_percent")
+          let rl = d["rate_limit"] as? [String: Any] else { return nil }
+    let blocked = (rl["allowed"] as? Bool) == false || (rl["limit_reached"] as? Bool) == true
+    let windows = codexWindows(rl)
+    return UsageSnapshot(five: windows.five, week: windows.week, serverLimited: blocked)
 }
 
-let providers: [String: (tag: String, name: String, usage: () -> [Double?])] = [
+let providers: [String: (tag: String, name: String, usage: () -> UsageSnapshot?)] = [
     "claude": ("CL", "Claude", claudeUsage), "codex": ("CX", "Codex", codexUsage)]
 let allProviders = ["claude", "codex"]
 
-func fetch(_ keys: [String]) -> [String: [Double?]] {
-    Dictionary(uniqueKeysWithValues: keys.map { ($0, providers[$0]!.usage()) })
+func fetch(_ keys: [String]) -> [String: UsageSnapshot] {
+    Dictionary(uniqueKeysWithValues: keys.compactMap { key in providers[key]!.usage().map { (key, $0) } })
 }
 
 func left(_ used: Double?) -> String { used.map { String(max(0, Int((100 - $0).rounded()))) } ?? "?" }
-func fmt(_ tag: String, _ u: [Double?]) -> String { "\(tag) \(left(u.first ?? nil))·\(left(u.last ?? nil))" }
+func percentageLeft(_ used: Double?, showingUsed: Bool) -> Double? {
+    used.map { showingUsed ? min(100, max(0, $0)) : min(100, max(0, 100 - $0)) }
+}
+func fmt(_ tag: String, _ s: UsageSnapshot?) -> String {
+    "\(tag) \(left(s?.five.used))·\(left(s?.week.used))"
+}
+
+func countdown(_ interval: TimeInterval) -> String {
+    let minutes = max(0, Int(ceil(interval / 60)))
+    if minutes == 0 { return "now" }
+    let days = minutes / 1440, hours = (minutes % 1440) / 60, mins = minutes % 60
+    if days > 0 { return "\(days)d \(hours)h" }
+    if hours > 0 { return "\(hours)h \(mins)m" }
+    return "\(mins)m"
+}
+
+func nextUseText(_ s: UsageSnapshot, now: Date = Date()) -> String {
+    guard s.limited else { return "Available now" }
+    guard let date = s.nextAvailable else { return "Limit reached; reset unknown" }
+    if let reason = s.blockedBy {
+        return "Next use in \(countdown(date.timeIntervalSince(now))) (\(reason))"
+    }
+    return "Check limit again in \(countdown(date.timeIntervalSince(now)))"
+}
+
+func nextAvailableAcrossProviders(_ snapshots: [UsageSnapshot?]) -> Date? {
+    guard !snapshots.isEmpty else { return nil }
+    let active = snapshots.compactMap { $0 }
+    guard active.count == snapshots.count,
+          active.allSatisfy({ $0.limited && $0.nextAvailable != nil }) else { return nil }
+    return active.compactMap(\.nextAvailable).min()
+}
 
 // MARK: config
 let configURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/ai-usage-bar/config.json")
@@ -103,42 +200,22 @@ func loadConfig() -> [String: Any] {  // missing or broken file -> defaults
 // MARK: icon
 struct Reading { let key: String; let five: Double?; let week: Double? }  // fill 0...100, nil = unknown
 
-/// Simplified monochrome marks (~10 pt) so the two providers can be told apart without text.
-func drawLogo(_ key: String, at c: NSPoint) {
-    NSColor.black.set()
-    if key == "claude" {  // spark: irregular rays
-        let lengths: [CGFloat] = [4.8, 3.4, 4.2, 3.2, 4.9, 3.5, 4.4, 3.1, 4.7, 3.3, 4.1, 3.6]
-        for (i, len) in lengths.enumerated() {
-            let a = CGFloat(i) * .pi / 6
-            let p = NSBezierPath()
-            p.move(to: NSPoint(x: c.x + 0.8 * cos(a), y: c.y + 0.8 * sin(a)))
-            p.line(to: NSPoint(x: c.x + len * cos(a), y: c.y + len * sin(a)))
-            p.lineWidth = 1.3
-            p.lineCapStyle = .round
-            p.stroke()
-        }
-    } else {  // blossom: six interlocking petals
-        for k in 0..<6 {
-            let p = NSBezierPath(roundedRect: NSRect(x: -1.2, y: 0.4, width: 2.4, height: 4.4), xRadius: 1.2, yRadius: 1.2)
-            var t = AffineTransform(translationByX: c.x, byY: c.y)
-            t.rotate(byDegrees: CGFloat(k) * 60)
-            p.transform(using: t)
-            p.lineWidth = 0.9
-            p.stroke()
-        }
-    }
-}
+let brandMarks: [String: NSImage] = [
+    "claude": NSImage(data: BrandMarks.claude)!, "codex": NSImage(data: BrandMarks.codex)!
+]
 
-/// One image for everything: per provider [logo] + two bars (top = 5 h, bottom = week).
+/// Official app marks (transparent PNGs embedded by Makefile) plus two usage bars per provider.
 func barsIcon(_ readings: [Reading], logos: Bool) -> NSImage {
-    let logoW: CGFloat = 11, barW: CGFloat = 14, barH: CGFloat = 4, gap: CGFloat = 2, group: CGFloat = 7
+    let logoW: CGFloat = 12, barW: CGFloat = 14, barH: CGFloat = 4, gap: CGFloat = 2, group: CGFloat = 7
     let each = (logos ? logoW + gap : 0) + barW
     let width = each * CGFloat(readings.count) + group * CGFloat(max(0, readings.count - 1))
     let img = NSImage(size: NSSize(width: width, height: 18), flipped: false) { _ in
         var x: CGFloat = 0
         for r in readings {
-            if logos {
-                drawLogo(r.key, at: NSPoint(x: x + logoW / 2, y: 9))
+            if logos, let mark = brandMarks[r.key] {
+                mark.draw(in: NSRect(x: x, y: 3, width: logoW, height: 12),
+                          from: NSRect(origin: .zero, size: mark.size), operation: .sourceOver,
+                          fraction: 1, respectFlipped: false, hints: nil)
                 x += logoW + gap
             }
             for (y, fill) in [(CGFloat(10), r.five), (CGFloat(4), r.week)] {
@@ -164,7 +241,8 @@ final class Bar: NSObject {
     var showUsed = false
     var logos = true
     var timer: Timer?
-    var last: [String: [Double?]] = [:]  // last good reading per provider, kept when a refresh fails (e.g. HTTP 429)
+    var countdownTimer: Timer?
+    var last: [String: UsageSnapshot] = [:]  // last good reading per provider, kept when a refresh fails (e.g. HTTP 429)
     var stale: Set<String> = []
 
     override init() {
@@ -179,8 +257,10 @@ final class Bar: NSObject {
         logos = cfg["showLogos"] as? Bool ?? true
         if item == nil { item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
         timer?.invalidate()
+        countdownTimer?.invalidate()
         let every = max(60, cfg["refreshSeconds"] as? Double ?? 300)  // floor: don't hammer the APIs
         timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { [weak self] _ in self?.refresh() }
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.render() }
         render()
         refresh()
     }
@@ -191,9 +271,8 @@ final class Bar: NSObject {
             let data = fetch(keys)
             DispatchQueue.main.async {
                 self.stale = []
-                for (k, v) in data {
-                    if v.contains(where: { $0 != nil }) { self.last[k] = v } else if self.last[k] != nil { self.stale.insert(k) }
-                }
+                for (k, v) in data { self.last[k] = v }
+                for key in keys where data[key] == nil && self.last[key] != nil { self.stale.insert(key) }
                 self.render()
             }
         }
@@ -210,21 +289,24 @@ final class Bar: NSObject {
     @objc func quit() { NSApp.terminate(nil) }
 
     func render() {
-        func fill(_ used: Double?) -> Double? { used.map { showUsed ? min(100, $0) : max(0, 100 - $0) } }
+        func fill(_ used: Double?) -> Double? { percentageLeft(used, showingUsed: showUsed) }
         func text(_ f: Double?) -> String { f.map { "\(Int($0.rounded())) % \(showUsed ? "used" : "left")" } ?? "?" }
         let menu = NSMenu()
         var readings: [Reading] = []
         var tips: [String] = []
         for key in keys {
-            let u = last[key] ?? [nil, nil]
-            let five = fill(u.first ?? nil), week = fill(u.last ?? nil)
+            let snapshot = last[key]
+            let five = fill(snapshot?.five.used), week = fill(snapshot?.week.used)
             let name = providers[key]!.name
             readings.append(Reading(key: key, five: five, week: week))
-            tips.append("\(name): 5 h \(text(five)) · week \(text(week))" + (stale.contains(key) ? " (last known)" : ""))
+            let status = snapshot.map { nextUseText($0) } ?? "Usage unavailable"
+            let staleNote = stale.contains(key) ? " · last reading" : ""
+            tips.append("\(name): \(status)\(staleNote)")
             if menu.items.count > 0 { menu.addItem(.separator()) }
             menu.addItem(withTitle: name, action: nil, keyEquivalent: "")
-            menu.addItem(withTitle: "5 h: \(text(five))", action: nil, keyEquivalent: "")
-            menu.addItem(withTitle: "Week: \(text(week))", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "5 h: \(text(fill(snapshot?.five.used)))", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "Week: \(text(fill(snapshot?.week.used)))", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: status + staleNote, action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
         for (title, sel, key) in [("Refresh", #selector(refresh), "r"), ("Open config…", #selector(openConfig), ","),
@@ -232,6 +314,9 @@ final class Bar: NSObject {
             menu.addItem(withTitle: title, action: sel, keyEquivalent: key).target = self
         }
         item?.button?.image = barsIcon(readings, logos: logos)
+        item?.button?.imagePosition = .imageLeft
+        let next = nextAvailableAcrossProviders(keys.map { last[$0] })
+        item?.button?.title = next.map { "  ⏱ \(countdown($0.timeIntervalSinceNow))" } ?? ""
         item?.button?.toolTip = tips.joined(separator: "\n")
         item?.menu = menu
     }
@@ -243,9 +328,39 @@ let args = Array(CommandLine.arguments.dropFirst())
 switch args.first {
 case "--test":
     func check(_ ok: Bool, _ what: String) { if !ok { print("FAIL: \(what)"); exit(1) } }  // assert() is stripped by -O
-    check(fmt("CL", [0.0, 98.0]) == "CL 100·2", "basic")
-    check(fmt("CX", [100, nil]) == "CX 0·?", "unknown")
-    check(fmt("CX", [120, 16]) == "CX 0·84", "never negative")
+    let now = Date(timeIntervalSince1970: 1_000)
+    let sessionReset = Date(timeIntervalSince1970: 4_600)
+    let weekReset = Date(timeIntervalSince1970: 90_000)
+    let open = UsageWindow(used: 40, resetAt: weekReset)
+    let blocked = UsageSnapshot(five: UsageWindow(used: 100, resetAt: sessionReset), week: open, now: now)
+    let bothBlocked = UsageSnapshot(five: UsageWindow(used: 100, resetAt: sessionReset),
+                                    week: UsageWindow(used: 100, resetAt: weekReset), now: now)
+    check(fmt("CL", UsageSnapshot(five: UsageWindow(used: 0, resetAt: sessionReset),
+                                   week: UsageWindow(used: 98, resetAt: weekReset))) == "CL 100·2", "basic")
+    check(fmt("CX", nil) == "CX ?·?", "unknown")
+    check(percentageLeft(38, showingUsed: false) == 62, "used 38 means 62 left")
+    check(percentageLeft(38, showingUsed: true) == 38, "show used directly")
+    check(percentageLeft(102, showingUsed: false) == 0 && percentageLeft(-2, showingUsed: true) == 0, "clamp malformed percentages")
+    check(fmt("CX", UsageSnapshot(five: UsageWindow(used: 100, resetAt: sessionReset), week: open)) == "CX 0·60", "percentage clamp")
+    check(blocked.nextAvailable == sessionReset && blocked.blockedBy == "5 h", "choose exhausted 5 h window")
+    check(bothBlocked.nextAvailable == weekReset && bothBlocked.blockedBy == "5 h + week", "wait for all exhausted windows")
+    check(nextUseText(blocked, now: now) == "Next use in 1h 0m (5 h)", "countdown text")
+    check(countdown(-1) == "now" && countdown(90_000) == "1d 1h", "countdown edges")
+    check(brandMarks["claude"]?.size.width == 50 && brandMarks["codex"]?.size.width == 64, "embedded brand marks")
+    let reordered = codexWindows(["primary_window": ["used_percent": 12, "limit_window_seconds": 604_800, "reset_at": 10_000],
+                                  "secondary_window": ["used_percent": 70, "limit_window_seconds": 18_000, "reset_after_seconds": 3_600]], now: now)
+    check(reordered.five.used == 70 && reordered.week.used == 12, "Codex windows classified by duration: five=\(String(describing: reordered.five.used)), week=\(String(describing: reordered.week.used))")
+    check(reordered.five.resetAt == Date(timeIntervalSince1970: 4_600), "Codex reset_after_seconds fallback")
+    let unknownBlock = UsageSnapshot(five: UsageWindow(used: 20, resetAt: sessionReset),
+                                     week: open, serverLimited: true, now: now)
+    check(nextUseText(unknownBlock, now: now) == "Check limit again in 1h 0m", "unknown server-side limit")
+    check(nextAvailableAcrossProviders([blocked, bothBlocked]) == sessionReset, "global countdown picks first provider back")
+    check(nextAvailableAcrossProviders([blocked, nil]) == nil, "wait for first successful reading")
+    check(nextAvailableAcrossProviders([blocked, unknownBlock]) == sessionReset, "server-side block with known reset")
+    let missingReset = UsageSnapshot(five: UsageWindow(used: 100, resetAt: nil), week: open, now: now)
+    check(missingReset.nextAvailable == nil, "do not invent next use when an exhausted window has no reset")
+    check(resetDate("4600") == sessionReset, "numeric reset date string")
+
     print("ok")
 case "--png":  // dump an 8x preview of the icon
     let icon = barsIcon([Reading(key: "claude", five: 100, week: 25), Reading(key: "codex", five: 40, week: 84)], logos: true)
@@ -262,7 +377,7 @@ case "--print":
     let asked = args.dropFirst().filter { providers[$0] != nil }
     let keys = asked.isEmpty ? allProviders : Array(asked)
     let data = fetch(keys)
-    print(keys.map { fmt(providers[$0]!.tag, data[$0] ?? [nil, nil]) }.joined(separator: "  "))
+    print(keys.map { fmt(providers[$0]!.tag, data[$0]) }.joined(separator: "  "))
 default:
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
