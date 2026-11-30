@@ -4,15 +4,14 @@ AGENT  := $(HOME)/Library/LaunchAgents/com.github.ai-usage-bar.plist
 build:
 	mkdir -p build
 	swiftc -O -swift-version 5 src/main.swift -o build/ai-usage-bar
-	cp src/ai-usage build/ai-usage
 
 test: build
-	python3 src/ai-usage --test
+	build/ai-usage-bar --test
 	build/ai-usage-bar --png && test -s /tmp/rings.png && echo "icon ok (/tmp/rings.png)"
 
 install: build
 	install -d $(PREFIX)/bin
-	install build/ai-usage-bar build/ai-usage $(PREFIX)/bin
+	install build/ai-usage-bar $(PREFIX)/bin
 
 # start at login / stop starting at login
 login: install

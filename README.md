@@ -11,14 +11,14 @@ A full arc means 100 % left; it shrinks clockwise from 12 o'clock as you spend i
 
 ## Requirements
 
-* macOS with the Xcode Command Line Tools (`xcode-select --install`), which provide `swiftc` and `/usr/bin/python3`
+* macOS with the Xcode Command Line Tools (`xcode-select --install`), which provide `swiftc`
 * A Claude subscription signed in to Claude Code (`claude`, then `/login`) and/or a ChatGPT subscription signed in to the Codex CLI (`codex login`)
 
 ## Install
 
 ```sh
 git clone https://github.com/rubenprietodiaz/ai-usage-bar && cd ai-usage-bar
-make install      # builds and copies ai-usage-bar + ai-usage to ~/.local/bin
+make install      # builds and copies the single ai-usage-bar binary to ~/.local/bin
 ai-usage-bar &    # or: make login   (also starts it at every login; make logout undoes it)
 ```
 
@@ -40,37 +40,38 @@ Click an icon → **Open config…** (creates `~/.config/ai-usage-bar/config.jso
 | Key | Default | Meaning |
 |:---|:---|:---|
 | `providers` | `["claude", "codex"]` | Which providers to show, left to right. Use one to hide the other. |
-| `refreshSeconds` | `300` | Polling interval. Values under 30 are raised to 30. |
+| `refreshSeconds` | `300` | Polling interval. Values under 60 are raised to 60. |
 | `showLabels` | `true` | Show `CL` / `CX` next to the icon. `false` gives icon only. |
 | `show` | `"left"` | `"left"` fills the arcs with what remains, `"used"` with what you have spent. |
 
 A missing or invalid file falls back to the defaults.
 
-## The helper on its own
+## Command line
 
-`ai-usage` is a plain script, usable without the app (SwiftBar, tmux, shell prompt…):
+The same binary prints the numbers and exits, so you can use it from SwiftBar, tmux, a shell prompt…:
 
 ```sh
-ai-usage                 # CL 100·2  CX 0·84   (% left: 5 h · week)
-ai-usage claude          # CL 100·2
-ai-usage --json codex    # {"codex": [100, 16]}  (% used; null = unknown)
+ai-usage-bar --print           # CL 100·2  CX 0·84   (% left: 5 h · week)
+ai-usage-bar --print claude    # CL 100·2
 ```
 
 ## Caveats
 
 * **Undocumented endpoints.** Claude: `api.anthropic.com/api/oauth/usage`. Codex: `chatgpt.com/backend-api/wham/usage`. They work today and can change or break without notice.
-* **Your tokens stay local.** The helper reads the existing CLI credentials (Keychain for Claude, `~/.codex/auth.json` for Codex) and only sends them to Anthropic / OpenAI respectively. It never refreshes them: if a token has expired, the arcs show as empty until you use `claude` or `codex` once. This avoids rotating a refresh token behind the CLI's back.
-* **Any failure looks the same** (`?` / empty arcs). Run `ai-usage` in a terminal to see the error on stderr.
+* **Your tokens stay local.** The app reads the existing CLI credentials (Keychain for Claude, `~/.codex/auth.json` for Codex) and only sends them to Anthropic / OpenAI respectively. It never refreshes them: if a token has expired, the arcs show as empty until you use `claude` or `codex` once. This avoids rotating a refresh token behind the CLI's back.
+* **User-Agent.** Anthropic's usage endpoint returns HTTP 429 to unknown User-Agents, so the app sends `claude-code/2.1.322` (it only reads your own account's usage with your own token). If that stops working, bump the version string in `claudeUsage()`.
+* **Rate limits.** Anthropic's usage endpoint answers HTTP 429 if polled too often. On any failed refresh the app keeps the last good reading (tooltip says so) and tries again at the next interval; don't set `refreshSeconds` too low.
+* **Any failure looks the same** (`?` / empty arcs). Run `ai-usage-bar --print` in a terminal to see the error on stderr.
 * The numbers are account-wide, so they include usage outside the CLIs.
 * Not affiliated with Anthropic or OpenAI.
 
 ## Development
 
 ```sh
-make test     # helper self-check + renders the icon to /tmp/rings.png
+make test     # formatting self-check + renders the icon to /tmp/rings.png
 ```
 
-The app is a single file (`src/main.swift`); the helper is a single stdlib-only Python file (`src/ai-usage`).
+The whole app is a single file, `src/main.swift`, with no dependencies.
 
 ## License
 
