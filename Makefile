@@ -1,0 +1,25 @@
+PREFIX ?= $(HOME)/.local
+AGENT  := $(HOME)/Library/LaunchAgents/com.github.ai-usage-bar.plist
+
+build:
+	mkdir -p build
+	swiftc -O -swift-version 5 src/main.swift -o build/ai-usage-bar
+	cp src/ai-usage build/ai-usage
+
+test: build
+	python3 src/ai-usage --test
+	build/ai-usage-bar --png && test -s /tmp/rings.png && echo "icon ok (/tmp/rings.png)"
+
+install: build
+	install -d $(PREFIX)/bin
+	install build/ai-usage-bar build/ai-usage $(PREFIX)/bin
+
+# start at login / stop starting at login
+login: install
+	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>com.github.ai-usage-bar</string><key>ProgramArguments</key><array><string>$(PREFIX)/bin/ai-usage-bar</string></array><key>RunAtLoad</key><true/></dict></plist>\n' > $(AGENT)
+	launchctl bootout gui/$$(id -u) $(AGENT) 2>/dev/null; launchctl bootstrap gui/$$(id -u) $(AGENT)
+
+logout:
+	launchctl bootout gui/$$(id -u) $(AGENT) 2>/dev/null; rm -f $(AGENT)
+
+.PHONY: build test install login logout

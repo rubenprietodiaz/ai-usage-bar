@@ -1,0 +1,77 @@
+# ai-usage-bar
+
+Tiny macOS menu bar app that shows how much of your **Claude Code** and **Codex** subscription limits you have left.
+
+Each provider gets one icon with two concentric arcs:
+
+* **outer arc**: the 5-hour window
+* **inner arc**: the weekly window
+
+A full arc means 100 % left; it shrinks clockwise from 12 o'clock as you spend it. The icons are template images, so macOS draws them black or white to match the menu bar. Click an icon for exact numbers, refresh, and settings.
+
+## Requirements
+
+* macOS with the Xcode Command Line Tools (`xcode-select --install`), which provide `swiftc` and `/usr/bin/python3`
+* A Claude subscription signed in to Claude Code (`claude`, then `/login`) and/or a ChatGPT subscription signed in to the Codex CLI (`codex login`)
+
+## Install
+
+```sh
+git clone https://github.com/<you>/ai-usage-bar && cd ai-usage-bar
+make install      # builds and copies ai-usage-bar + ai-usage to ~/.local/bin
+ai-usage-bar &    # or: make login   (also starts it at every login; make logout undoes it)
+```
+
+The first time, macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. Choose **Always Allow**, otherwise the Claude icon stays empty.
+
+## Configure
+
+Click an icon → **Open config…** (creates `~/.config/ai-usage-bar/config.json`), edit it, then **Reload config**.
+
+```json
+{
+  "providers": ["claude", "codex"],
+  "refreshSeconds": 300,
+  "showLabels": true,
+  "show": "left"
+}
+```
+
+| Key | Default | Meaning |
+|:---|:---|:---|
+| `providers` | `["claude", "codex"]` | Which providers to show, left to right. Use one to hide the other. |
+| `refreshSeconds` | `300` | Polling interval. Values under 30 are raised to 30. |
+| `showLabels` | `true` | Show `CL` / `CX` next to the icon. `false` gives icon only. |
+| `show` | `"left"` | `"left"` fills the arcs with what remains, `"used"` with what you have spent. |
+
+A missing or invalid file falls back to the defaults.
+
+## The helper on its own
+
+`ai-usage` is a plain script, usable without the app (SwiftBar, tmux, shell prompt…):
+
+```sh
+ai-usage                 # CL 100·2  CX 0·84   (% left: 5 h · week)
+ai-usage claude          # CL 100·2
+ai-usage --json codex    # {"codex": [100, 16]}  (% used; null = unknown)
+```
+
+## Caveats
+
+* **Undocumented endpoints.** Claude: `api.anthropic.com/api/oauth/usage`. Codex: `chatgpt.com/backend-api/wham/usage`. They work today and can change or break without notice.
+* **Your tokens stay local.** The helper reads the existing CLI credentials (Keychain for Claude, `~/.codex/auth.json` for Codex) and only sends them to Anthropic / OpenAI respectively. It never refreshes them: if a token has expired, the arcs show as empty until you use `claude` or `codex` once. This avoids rotating a refresh token behind the CLI's back.
+* **Any failure looks the same** (`?` / empty arcs). Run `ai-usage` in a terminal to see the error on stderr.
+* The numbers are account-wide, so they include usage outside the CLIs.
+* Not affiliated with Anthropic or OpenAI.
+
+## Development
+
+```sh
+make test     # helper self-check + renders the icon to /tmp/rings.png
+```
+
+The app is a single file (`src/main.swift`); the helper is a single stdlib-only Python file (`src/ai-usage`).
+
+## License
+
+MIT
