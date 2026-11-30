@@ -17,7 +17,7 @@ A full arc means 100 % left; it shrinks clockwise from 12 o'clock as you spend i
 ## Install
 
 ```sh
-git clone https://github.com/<you>/ai-usage-bar && cd ai-usage-bar
+git clone https://github.com/rubenprietodiaz/ai-usage-bar && cd ai-usage-bar
 make install      # builds and copies ai-usage-bar + ai-usage to ~/.local/bin
 ai-usage-bar &    # or: make login   (also starts it at every login; make logout undoes it)
 ```
