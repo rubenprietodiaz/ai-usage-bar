@@ -2,12 +2,12 @@
 
 Tiny macOS menu bar app that shows how much of your **Claude Code** and **Codex** subscription limits you have left.
 
-One menu bar icon, with Claude and Codex shown side by side. Each has its app's actual mark (Claude spark / Codex cloud-terminal symbol) and two bars. The transparent marks are embedded into the binary, and macOS adapts them to light/dark menu bars. Set `showLogos` to `false` for just the bars, with no text labels:
+One menu bar icon, with Claude and Codex shown side by side. Each has its app's actual mark (Claude spark / Codex cloud-terminal symbol) and two bars. When a provider is blocked and has a known reset, its bars are replaced by a live countdown; providers that still have usage keep their bars. If the reset is unknown, the bars stay in place instead of showing a made-up timer. In **Settings → Blocked countdown units**, choose Automatic, Minutes, Hours, or Days. The timer updates locally every 30 seconds and only appears when the API supplies a reliable reset time. The transparent marks are embedded into the binary, and macOS adapts them to light/dark menu bars. Set `showLogos` to `false` for just the bars/countdown, with no text labels:
 
 * **top bar**: the 5-hour window
 * **bottom bar**: the weekly window
 
-A full bar means 100 % left; it shrinks as you spend it. The icon is a template image, so macOS draws it black or white to match the menu bar. Click it for exact numbers, refresh, and settings. When all enabled providers are blocked and their reset times are known, the title shows the time until the earliest one becomes usable. In a provider menu, if both its 5-hour and weekly windows are exhausted, the reset is the later one, since both must clear.
+A full bar means 100 % left; it shrinks as you spend it. The icon is a template image, so macOS draws it black or white to match the menu bar. Click it for exact numbers, refresh, and settings. In a provider menu, if both its 5-hour and weekly windows are exhausted, the reset is the later one, since both must clear.
 
 ## Requirements
 

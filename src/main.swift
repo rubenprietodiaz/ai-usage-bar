@@ -211,30 +211,34 @@ func fmt(_ tag: String, _ s: UsageSnapshot?) -> String {
     "\(tag) \(left(s?.five.used))·\(left(s?.week.used))"
 }
 
-func countdown(_ interval: TimeInterval) -> String {
-    let minutes = max(0, Int(ceil(interval / 60)))
-    if minutes == 0 { return "now" }
-    let days = minutes / 1440, hours = (minutes % 1440) / 60, mins = minutes % 60
-    if days > 0 { return "\(days)d \(hours)h" }
-    if hours > 0 { return "\(hours)h \(mins)m" }
-    return "\(mins)m"
+func countdown(_ interval: TimeInterval, unit: String = "auto") -> String {
+    let seconds = max(0, interval)
+    let minutes = Int(ceil(seconds / 60))
+    switch unit {
+    case "minutes": return "\(minutes) min"
+    case "hours": return String(format: "%.1f h", ceil(seconds / 360) / 10)
+    case "days": return String(format: "%.1f d", ceil(seconds / 8640) / 10)
+    default:
+        if minutes == 0 { return "now" }
+        let days = minutes / 1440, hours = (minutes % 1440) / 60, mins = minutes % 60
+        if days > 0 { return "\(days)d \(hours)h" }
+        if hours > 0 { return "\(hours)h \(mins)m" }
+        return "\(mins)m"
+    }
 }
 
-func nextUseText(_ s: UsageSnapshot, now: Date = Date()) -> String {
+func hasActiveCountdown(_ s: UsageSnapshot, now: Date = Date()) -> Bool {
+    s.limited && (s.nextAvailable.map { $0 > now } ?? false)
+}
+
+func nextUseText(_ s: UsageSnapshot, now: Date = Date(), unit: String = "auto") -> String {
     guard s.limited else { return "Available now" }
     guard let date = s.nextAvailable else { return "Limit reached; reset unknown" }
+    guard date > now else { return "Available now" }
     if let reason = s.blockedBy {
-        return "Next use in \(countdown(date.timeIntervalSince(now))) (\(reason))"
+        return "Next use in \(countdown(date.timeIntervalSince(now), unit: unit)) (\(reason))"
     }
-    return "Check limit again in \(countdown(date.timeIntervalSince(now)))"
-}
-
-func nextAvailableAcrossProviders(_ snapshots: [UsageSnapshot?]) -> Date? {
-    guard !snapshots.isEmpty else { return nil }
-    let active = snapshots.compactMap { $0 }
-    guard active.count == snapshots.count,
-          active.allSatisfy({ $0.limited && $0.nextAvailable != nil }) else { return nil }
-    return active.compactMap(\.nextAvailable).min()
+    return "Check limit again in \(countdown(date.timeIntervalSince(now), unit: unit))"
 }
 
 // MARK: config
@@ -257,12 +261,14 @@ func loadConfig() -> [String: Any] {
         "providers": preferences.stringArray(forKey: "providers") ?? allProviders,
         "refreshSeconds": preferences.object(forKey: "refreshSeconds") as? Double ?? 300,
         "showLogos": preferences.object(forKey: "showLogos") as? Bool ?? true,
-        "show": preferences.string(forKey: "show") ?? "left"
+        "show": preferences.string(forKey: "show") ?? "left",
+        "countdownUnit": ["auto", "minutes", "hours", "days"].contains(preferences.string(forKey: "countdownUnit") ?? "auto")
+            ? preferences.string(forKey: "countdownUnit")! : "auto"
     ]
 }
 
 // MARK: icon
-struct Reading { let key: String; let five: Double?; let week: Double? }  // fill 0...100, nil = unknown
+struct Reading { let key: String; let five: Double?; let week: Double?; let limited: Bool; let countdown: String? }
 
 let brandMarks: [String: NSImage] = [
     "claude": NSImage(data: BrandMarks.claude)!, "codex": NSImage(data: BrandMarks.codex)!
@@ -271,26 +277,38 @@ let brandMarks: [String: NSImage] = [
 /// Official app marks (transparent PNGs embedded by Makefile) plus two usage bars per provider.
 func barsIcon(_ readings: [Reading], logos: Bool) -> NSImage {
     let logoW: CGFloat = 12, barW: CGFloat = 14, barH: CGFloat = 4, gap: CGFloat = 2, group: CGFloat = 7
-    let each = (logos ? logoW + gap : 0) + barW
-    let width = each * CGFloat(readings.count) + group * CGFloat(max(0, readings.count - 1))
+    let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+    let contentWidths = readings.map { r -> CGFloat in
+        guard r.limited else { return barW }
+        let label = (r.countdown ?? "?") as NSString
+        return max(barW, ceil(label.size(withAttributes: [.font: font]).width) + 2)
+    }
+    let width = zip(readings, contentWidths).reduce(CGFloat(0)) { total, pair in
+        total + (logos ? logoW + gap : 0) + pair.1
+    } + group * CGFloat(max(0, readings.count - 1))
     let img = NSImage(size: NSSize(width: width, height: 18), flipped: false) { _ in
         var x: CGFloat = 0
-        for r in readings {
+        for (index, r) in readings.enumerated() {
             if logos, let mark = brandMarks[r.key] {
                 mark.draw(in: NSRect(x: x, y: 3, width: logoW, height: 12),
                           from: NSRect(origin: .zero, size: mark.size), operation: .sourceOver,
                           fraction: 1, respectFlipped: false, hints: nil)
                 x += logoW + gap
             }
-            for (y, fill) in [(CGFloat(10), r.five), (CGFloat(4), r.week)] {
-                NSColor.black.withAlphaComponent(0.25).setFill()
-                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: barW, height: barH), xRadius: 2, yRadius: 2).fill()
-                guard let f = fill, f > 0 else { continue }
-                NSColor.black.setFill()
-                let w = max(barH, barW * CGFloat(min(f, 100)) / 100)  // a tiny value still shows as a dot
-                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: barH), xRadius: 2, yRadius: 2).fill()
+            if r.limited {
+                let label = NSAttributedString(string: r.countdown ?? "?", attributes: [.font: font, .foregroundColor: NSColor.black])
+                label.draw(at: NSPoint(x: x, y: 3))
+            } else {
+                for (y, fill) in [(CGFloat(10), r.five), (CGFloat(4), r.week)] {
+                    NSColor.black.withAlphaComponent(0.25).setFill()
+                    NSBezierPath(roundedRect: NSRect(x: x, y: y, width: barW, height: barH), xRadius: 2, yRadius: 2).fill()
+                    guard let f = fill, f > 0 else { continue }
+                    NSColor.black.setFill()
+                    let w = max(barH, barW * CGFloat(min(f, 100)) / 100)
+                    NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: barH), xRadius: 2, yRadius: 2).fill()
+                }
             }
-            x += barW + group
+            x += contentWidths[index] + group
         }
         return true
     }
@@ -304,6 +322,7 @@ final class Bar: NSObject {
     var keys: [String] = []
     var showUsed = false
     var logos = true
+    var countdownUnit = "auto"
     var timer: Timer?
     var countdownTimer: Timer?
     var last: [String: UsageSnapshot] = [:]  // last good reading per provider, kept when a refresh fails (e.g. HTTP 429)
@@ -321,12 +340,15 @@ final class Bar: NSObject {
         keys = (cfg["providers"] as? [String] ?? allProviders).filter { providers[$0] != nil }
         showUsed = (cfg["show"] as? String) == "used"
         logos = cfg["showLogos"] as? Bool ?? true
+        countdownUnit = cfg["countdownUnit"] as? String ?? "auto"
         if item == nil { item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
         timer?.invalidate()
         countdownTimer?.invalidate()
         let every = max(60, cfg["refreshSeconds"] as? Double ?? 300)  // floor: don't hammer the APIs
         timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { [weak self] _ in self?.refresh() }
-        countdownTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.render() }
+        let displayTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.render() }
+        countdownTimer = displayTimer
+        RunLoop.main.add(displayTimer, forMode: .common)
         render()
         refresh()
     }
@@ -370,6 +392,12 @@ final class Bar: NSObject {
 
     @objc func setRefreshInterval(_ sender: NSMenuItem) {
         preferences.set(Double(sender.tag), forKey: "refreshSeconds")
+        reload()
+    }
+
+    @objc func setCountdownUnit(_ sender: NSMenuItem) {
+        guard let unit = sender.representedObject as? String else { return }
+        preferences.set(unit, forKey: "countdownUnit")
         reload()
     }
 
@@ -476,8 +504,11 @@ final class Bar: NSObject {
             let snapshot = last[key]
             let five = fill(snapshot?.five.used), week = fill(snapshot?.week.used)
             let name = providers[key]!.name
-            readings.append(Reading(key: key, five: five, week: week))
-            let status = snapshot.map { nextUseText($0) } ?? "Usage unavailable"
+            let reset = snapshot?.nextAvailable
+            let locked = snapshot.map { hasActiveCountdown($0) } ?? false
+            readings.append(Reading(key: key, five: five, week: week, limited: locked,
+                                    countdown: reset.map { countdown($0.timeIntervalSinceNow, unit: countdownUnit) }))
+            let status = snapshot.map { nextUseText($0, unit: countdownUnit) } ?? "Usage unavailable"
             let staleNote = stale.contains(key) ? " · last reading" : ""
             tips.append("\(name): \(status)\(staleNote)")
             if menu.items.count > 0 { menu.addItem(.separator()) }
@@ -513,6 +544,17 @@ final class Bar: NSObject {
         }
         submenu.setSubmenu(displayMenu, for: display)
         submenu.addItem(display)
+        let units = NSMenuItem(title: "Blocked countdown units", action: nil, keyEquivalent: "")
+        let unitsMenu = NSMenu()
+        for (title, unit) in [("Automatic", "auto"), ("Minutes", "minutes"), ("Hours", "hours"), ("Days", "days")] {
+            let option = NSMenuItem(title: title, action: #selector(setCountdownUnit(_:)), keyEquivalent: "")
+            option.target = self
+            option.representedObject = unit
+            option.state = countdownUnit == unit ? .on : .off
+            unitsMenu.addItem(option)
+        }
+        submenu.setSubmenu(unitsMenu, for: units)
+        submenu.addItem(units)
         let interval = NSMenuItem(title: "Refresh interval", action: nil, keyEquivalent: "")
         let intervalMenu = NSMenu()
         for seconds in [60, 120, 300, 600, 900] {
@@ -535,8 +577,7 @@ final class Bar: NSObject {
         menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q").target = self
         item?.button?.image = barsIcon(readings, logos: logos)
         item?.button?.imagePosition = .imageLeft
-        let next = nextAvailableAcrossProviders(keys.map { last[$0] })
-        item?.button?.title = next.map { "  ⏱ \(countdown($0.timeIntervalSinceNow))" } ?? ""
+        item?.button?.title = ""
         item?.button?.toolTip = tips.joined(separator: "\n")
         item?.menu = menu
     }
@@ -565,6 +606,11 @@ case "--test":
     check(blocked.nextAvailable == sessionReset && blocked.blockedBy == "5 h", "choose exhausted 5 h window")
     check(bothBlocked.nextAvailable == weekReset && bothBlocked.blockedBy == "5 h + week", "wait for all exhausted windows")
     check(nextUseText(blocked, now: now) == "Next use in 1h 0m (5 h)", "countdown text")
+    check(hasActiveCountdown(blocked, now: now) && !hasActiveCountdown(blocked, now: sessionReset), "countdown ends at reset")
+    check(nextUseText(blocked, now: sessionReset) == "Available now", "expired reset shows available")
+    check(nextUseText(blocked, now: now, unit: "minutes") == "Next use in 60 min (5 h)", "countdown minutes preference")
+    check(nextUseText(blocked, now: now, unit: "hours") == "Next use in 1.0 h (5 h)", "countdown hours preference")
+    check(nextUseText(blocked, now: now, unit: "days") == "Next use in 0.1 d (5 h)", "countdown days preference")
     check(countdown(-1) == "now" && countdown(90_000) == "1d 1h", "countdown edges")
     check(brandMarks["claude"]?.size.width == 50 && brandMarks["codex"]?.size.width == 64, "embedded brand marks")
     let reordered = codexWindows(["primary_window": ["used_percent": 12, "limit_window_seconds": 604_800, "reset_at": 10_000],
@@ -573,10 +619,17 @@ case "--test":
     check(reordered.five.resetAt == Date(timeIntervalSince1970: 4_600), "Codex reset_after_seconds fallback")
     let unknownBlock = UsageSnapshot(five: UsageWindow(used: 20, resetAt: sessionReset),
                                      week: open, serverLimited: true, now: now)
-    check(nextUseText(unknownBlock, now: now) == "Check limit again in 1h 0m", "unknown server-side limit")
-    check(nextAvailableAcrossProviders([blocked, bothBlocked]) == sessionReset, "global countdown picks first provider back")
-    check(nextAvailableAcrossProviders([blocked, nil]) == nil, "wait for first successful reading")
-    check(nextAvailableAcrossProviders([blocked, unknownBlock]) == sessionReset, "server-side block with known reset")
+    check(nextUseText(unknownBlock, now: now) == "Check limit again in 1h 0m", "unknown server-side limit with known window reset")
+    let unknownReset = UsageSnapshot(five: UsageWindow(used: 100, resetAt: nil), week: open,
+                                     serverLimited: true, now: now)
+    check(unknownReset.nextAvailable == nil, "server limit without reliable reset stays unknown")
+    let unknownReading = Reading(key: "claude", five: 0, week: 60, limited: hasActiveCountdown(unknownReset, now: now),
+                                 countdown: unknownReset.nextAvailable.map { countdown($0.timeIntervalSince(now)) })
+    check(!unknownReading.limited, "do not replace bars with a fabricated countdown")
+    let readings = [Reading(key: "claude", five: 0, week: 0, limited: true, countdown: "48 min"),
+                    Reading(key: "codex", five: 80, week: 40, limited: false, countdown: nil)]
+    check(barsIcon(readings, logos: true).size.width > barsIcon([readings[1]], logos: true).size.width,
+          "blocked provider replaces bars with a readable countdown while available provider keeps bars")
     let missingReset = UsageSnapshot(five: UsageWindow(used: 100, resetAt: nil), week: open, now: now)
     check(missingReset.nextAvailable == nil, "do not invent next use when an exhausted window has no reset")
     check(resetDate("4600") == sessionReset, "numeric reset date string")
@@ -593,7 +646,8 @@ case "--test":
 
     print("ok")
 case "--png":  // dump an 8x preview of the icon
-    let icon = barsIcon([Reading(key: "claude", five: 100, week: 25), Reading(key: "codex", five: 40, week: 84)], logos: true)
+    let icon = barsIcon([Reading(key: "claude", five: 100, week: 25, limited: false, countdown: nil),
+                         Reading(key: "codex", five: 40, week: 84, limited: false, countdown: nil)], logos: true)
     let w = Int(icon.size.width) * 8, h = Int(icon.size.height) * 8
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
