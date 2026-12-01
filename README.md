@@ -18,7 +18,7 @@ A full bar means 100 % left; it shrinks as you spend it. The icon is a template 
 
 ### Download
 
-Download `ai-usage-bar-0.1.0.dmg` from [GitHub Releases](https://github.com/rubenprietodiaz/ai-usage-bar/releases), open it and drag **AI Usage Bar.app** to **Applications**. Sign in to the official Claude Code and/or Codex CLI first, then launch the app from Applications. For Claude, choose **Always Allow** if macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. To start the app at login, add it under **System Settings → General → Login Items**.
+Download the latest `ai-usage-bar-<version>.dmg` from [GitHub Releases](https://github.com/rubenprietodiaz/ai-usage-bar/releases), open it and drag **AI Usage Bar.app** to **Applications**. Sign in to the official Claude Code and/or Codex CLI first, then launch the app from Applications. For Claude, choose **Always Allow** if macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. To start the app at login, add it under **System Settings → General → Login Items**.
 
 This build is not signed or notarized. If macOS blocks the first launch, Control-click the app in Applications, choose **Open**, then choose **Open** again. You only need to do this once.
 
@@ -34,25 +34,9 @@ The first time, macOS asks whether `security` may read the `Claude Code-credenti
 
 ## Configure
 
-Click the icon → **Open config…** (creates `~/.config/ai-usage-bar/config.json`), edit it, then **Reload config**.
+Click the menu bar icon → **Settings** to choose which providers appear, show or hide their logos, switch between remaining and used, and choose a refresh interval (1–15 min). Settings are saved by macOS; no JSON file or manual reload is needed. At least one provider must remain enabled.
 
-```json
-{
-  "providers": ["claude", "codex"],
-  "refreshSeconds": 300,
-  "showLogos": true,
-  "show": "left"
-}
-```
-
-| Key | Default | Meaning |
-|:---|:---|:---|
-| `providers` | `["claude", "codex"]` | Which providers to show, left to right. Use one to hide the other. |
-| `refreshSeconds` | `300` | Polling interval. Values under 60 are raised to 60. |
-| `showLogos` | `true` | Show each provider's logo before its bars. `false` gives bars only (same order as `providers`). |
-| `show` | `"left"` | `"left"` fills the bars with what remains, `"used"` with what you have spent. |
-
-A missing or invalid file falls back to the defaults.
+Choose **Check for Updates…** in the menu to query GitHub Releases. If a newer version exists, the app downloads its DMG to Downloads and checks its size and SHA-256 digest against GitHub's release metadata before opening Finder. Quit the app, open the DMG and drag the new copy into Applications, replacing the old one. This copy is deliberately manual: the app is unsigned and unnotarized, so replacing or launching a downloaded app programmatically could bypass or confuse macOS Gatekeeper. If macOS blocks the new copy, Control-click it in Applications and choose **Open**.
 
 ## Command line
 
@@ -69,6 +53,7 @@ ai-usage-bar --print claude    # CL 100·2
 * **Your tokens stay local.** The app reads the existing CLI credentials (Keychain for Claude, `~/.codex/auth.json` for Codex) and only sends them to Anthropic / OpenAI respectively. It never refreshes them: if a token has expired, the bars show as empty until you use `claude` or `codex` once. This avoids rotating a refresh token behind the CLI's back.
 * **User-Agent.** Anthropic's usage endpoint returns HTTP 429 to unknown User-Agents, so the app sends `claude-code/2.1.322` (it only reads your own account's usage with your own token). If that stops working, bump the version string in `claudeUsage()`.
 * **Rate limits.** Anthropic's usage endpoint answers HTTP 429 if polled too often. On any failed refresh the app keeps the last good reading (tooltip says so) and tries again at the next interval; don't set `refreshSeconds` too low.
+* **Updates require an app bundle in Applications.** The menu checker works for the DMG-installed `.app`, not the source-build binary launched directly from a terminal.
 * **Any failure looks the same** (`?` / empty bars). Run `ai-usage-bar --print` in a terminal to see the error on stderr.
 * The numbers are account-wide, so they include usage outside the CLIs.
 * Not affiliated with Anthropic or OpenAI.

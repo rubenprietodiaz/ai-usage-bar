@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.1.1}"
 NAME="ai-usage-bar"
 STAGE="$ROOT/build/dmg-stage"
 APP="$STAGE/$NAME.app"
@@ -47,7 +47,9 @@ AI Usage Bar
 1. Drag AI Usage Bar.app into Applications.
 2. Sign in with the official Claude Code and/or Codex CLI first; the app reads their existing local credentials.
 3. Open AI Usage Bar from Applications. Its icon appears in the menu bar.
-4. To start it at every login, add it under System Settings > General > Login Items.
+4. Use Settings in the menu bar app to configure providers, logos, values, and refresh interval.
+5. Choose Check for Updates… in the app menu to check GitHub and download a verified DMG to Downloads. Quit the app, then open the DMG and replace the copy in Applications manually.
+6. To start it at every login, add it under System Settings > General > Login Items.
 
 The first time, macOS may ask whether `security` can read the `Claude Code-credentials` Keychain item. Choose Always Allow for Claude usage.
 

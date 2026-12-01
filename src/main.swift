@@ -5,6 +5,7 @@
 //   ai-usage-bar --print [claude|codex ...]   print "CL 100·2  CX 0·84" (% left: 5 h · week) and exit
 //   ai-usage-bar --test | --png       self-checks
 import Cocoa
+import CryptoKit
 
 // MARK: data
 // Both endpoints are undocumented. Tokens are only refreshed by the CLIs themselves; when expired we
@@ -146,6 +147,62 @@ func fetch(_ keys: [String]) -> [String: UsageSnapshot] {
     Dictionary(uniqueKeysWithValues: keys.compactMap { key in providers[key]!.usage().map { (key, $0) } })
 }
 
+func remoteData(_ url: URL, maxBytes: Int = 100_000_000) -> Data? {
+    guard url.scheme == "https" else { return nil }
+    var request = URLRequest(url: url, timeoutInterval: 30)
+    request.setValue("ai-usage-bar", forHTTPHeaderField: "User-Agent")
+    let semaphore = DispatchSemaphore(value: 0)
+    var result: Data?
+    URLSession.shared.dataTask(with: request) { data, response, _ in
+        if (response as? HTTPURLResponse)?.statusCode == 200,
+           let data, data.count <= maxBytes { result = data }
+        semaphore.signal()
+    }.resume()
+    guard semaphore.wait(timeout: .now() + 35) == .success else { return nil }
+    return result
+}
+
+func isNewerVersion(_ latest: String, than current: String) -> Bool {
+    let clean: (String) -> String = { $0.hasPrefix("v") ? String($0.dropFirst()) : $0 }
+    return clean(latest).compare(clean(current), options: [.numeric, .caseInsensitive]) == .orderedDescending
+}
+
+func versionIsValid(_ version: String) -> Bool {
+    version.range(of: "^[0-9]+(\\.[0-9]+){2}$", options: .regularExpression) != nil
+}
+
+struct UpdateRelease {
+    let version: String
+    let url: URL
+    let sha256: String
+    let size: Int
+}
+
+enum ReleaseCheck {
+    case available(UpdateRelease), current, failed
+}
+
+func parseLatestRelease(_ data: Data, current: String) -> ReleaseCheck {
+    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let tag = json["tag_name"] as? String else { return .failed }
+    let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+    guard versionIsValid(version) else { return .failed }
+    guard isNewerVersion(tag, than: current) else { return .current }
+    let expectedName = "ai-usage-bar-\(version).dmg"
+    guard let assets = json["assets"] as? [[String: Any]],
+          let asset = assets.first(where: { $0["name"] as? String == expectedName }),
+          let urlText = asset["browser_download_url"] as? String,
+          let url = URL(string: urlText), url.scheme == "https", url.host == "github.com", url.port == nil,
+          url.path == "/rubenprietodiaz/ai-usage-bar/releases/download/\(tag)/\(expectedName)",
+          let digest = asset["digest"] as? String, digest.range(of: "^sha256:[0-9a-fA-F]{64}$", options: .regularExpression) != nil,
+          let size = asset["size"] as? Int, size > 0, size <= 100_000_000 else { return .failed }
+    return .available(UpdateRelease(version: version, url: url, sha256: String(digest.dropFirst(7)).lowercased(), size: size))
+}
+
+func sha256(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
 func left(_ used: Double?) -> String { used.map { String(max(0, Int((100 - $0).rounded()))) } ?? "?" }
 func percentageLeft(_ used: Double?, showingUsed: Bool) -> Double? {
     used.map { showingUsed ? min(100, max(0, $0)) : min(100, max(0, 100 - $0)) }
@@ -181,20 +238,27 @@ func nextAvailableAcrossProviders(_ snapshots: [UsageSnapshot?]) -> Date? {
 }
 
 // MARK: config
-let configURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/ai-usage-bar/config.json")
-let defaultConfig = """
-{
-  "providers": ["claude", "codex"],
-  "refreshSeconds": 300,
-  "showLogos": true,
-  "show": "left"
-}
-"""
+let legacyConfigURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/ai-usage-bar/config.json")
+let preferences = UserDefaults.standard
 
-func loadConfig() -> [String: Any] {  // missing or broken file -> defaults
-    guard let data = try? Data(contentsOf: configURL),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-    return obj
+func loadConfig() -> [String: Any] {
+    // Import the old JSON once; leave it untouched so an upgrade cannot discard settings.
+    if !preferences.bool(forKey: "configMigrated") {
+        if let data = try? Data(contentsOf: legacyConfigURL),
+           let old = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let value = old["providers"] as? [String] { preferences.set(value, forKey: "providers") }
+            if let value = old["refreshSeconds"] as? Double { preferences.set(max(60, value), forKey: "refreshSeconds") }
+            if let value = old["showLogos"] as? Bool { preferences.set(value, forKey: "showLogos") }
+            if let value = old["show"] as? String { preferences.set(value, forKey: "show") }
+        }
+        preferences.set(true, forKey: "configMigrated")
+    }
+    return [
+        "providers": preferences.stringArray(forKey: "providers") ?? allProviders,
+        "refreshSeconds": preferences.object(forKey: "refreshSeconds") as? Double ?? 300,
+        "showLogos": preferences.object(forKey: "showLogos") as? Bool ?? true,
+        "show": preferences.string(forKey: "show") ?? "left"
+    ]
 }
 
 // MARK: icon
@@ -244,6 +308,8 @@ final class Bar: NSObject {
     var countdownTimer: Timer?
     var last: [String: UsageSnapshot] = [:]  // last good reading per provider, kept when a refresh fails (e.g. HTTP 429)
     var stale: Set<String> = []
+    var updateCheckInProgress = false
+    var updateProgressLabel = "Checking for Updates…"
 
     override init() {
         super.init()
@@ -278,15 +344,127 @@ final class Bar: NSObject {
         }
     }
 
-    @objc func openConfig() {
-        if !FileManager.default.fileExists(atPath: configURL.path) {
-            try? FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? defaultConfig.write(to: configURL, atomically: true, encoding: .utf8)
+    @objc func toggleProvider(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        var selected = Set(keys)
+        if selected.contains(key) {
+            guard selected.count > 1 else { return }
+            selected.remove(key)
+        } else {
+            selected.insert(key)
         }
-        _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/open"), arguments: ["-t", configURL.path])
+        preferences.set(allProviders.filter { selected.contains($0) }, forKey: "providers")
+        reload()
+    }
+
+    @objc func toggleLogos(_ sender: NSMenuItem) {
+        preferences.set(!logos, forKey: "showLogos")
+        reload()
+    }
+
+    @objc func setShowMode(_ sender: NSMenuItem) {
+        guard let mode = sender.representedObject as? String else { return }
+        preferences.set(mode, forKey: "show")
+        reload()
+    }
+
+    @objc func setRefreshInterval(_ sender: NSMenuItem) {
+        preferences.set(Double(sender.tag), forKey: "refreshSeconds")
+        reload()
     }
 
     @objc func quit() { NSApp.terminate(nil) }
+
+    func showUpdateAlert(title: String, message: String, buttons: [String]) -> Int {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        buttons.forEach { alert.addButton(withTitle: $0) }
+        return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    }
+
+    @objc func checkForUpdates() {
+        guard !updateCheckInProgress else { return }
+        let ownURL = Bundle.main.bundleURL.standardizedFileURL
+        let userApplications = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").standardizedFileURL.path + "/"
+        guard Bundle.main.bundleIdentifier == "com.github.rubenprietodiaz.ai-usage-bar",
+              ownURL.pathExtension == "app",
+              (ownURL.path.hasPrefix("/Applications/") || ownURL.path.hasPrefix(userApplications)) else {
+            _ = showUpdateAlert(title: "Check for Updates", message: "Move AI Usage Bar into Applications before checking for updates.", buttons: ["OK"])
+            return
+        }
+        updateCheckInProgress = true
+        updateProgressLabel = "Checking for Updates…"
+        render()
+        DispatchQueue.global(qos: .utility).async {
+            let endpoint = URL(string: "https://api.github.com/repos/rubenprietodiaz/ai-usage-bar/releases/latest")!
+            let result = remoteData(endpoint).map {
+                parseLatestRelease($0, current: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+            } ?? .failed
+            DispatchQueue.main.async {
+                self.updateCheckInProgress = false
+                self.updateProgressLabel = "Checking for Updates…"
+                self.render()
+                switch result {
+                case .failed:
+                    _ = self.showUpdateAlert(title: "Update check failed", message: "Could not read the latest GitHub release. Check your connection and try again.", buttons: ["OK"])
+                case .current:
+                    _ = self.showUpdateAlert(title: "You're up to date", message: "AI Usage Bar is already on the latest release.", buttons: ["OK"])
+                case .available(let release):
+                    let choice = self.showUpdateAlert(title: "Version \(release.version) is available", message: "Download the verified DMG now? You'll replace the app from Applications manually after quitting it.", buttons: ["Download Update", "Later"])
+                    if choice == 0 { self.downloadUpdate(release) }
+                }
+            }
+        }
+    }
+
+    func downloadUpdate(_ release: UpdateRelease) {
+        updateCheckInProgress = true
+        updateProgressLabel = "Downloading Update…"
+        render()
+        DispatchQueue.global(qos: .utility).async {
+            let result: Result<URL, Error>
+            do {
+                guard let dmg = remoteData(release.url),
+                      dmg.count == release.size,
+                      sha256(dmg) == release.sha256 else {
+                    throw NSError(domain: "ai-usage-bar", code: 1, userInfo: [NSLocalizedDescriptionKey: "The downloaded DMG did not match GitHub's size and SHA-256 digest."])
+                }
+                let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
+                try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+                var destination = downloads.appendingPathComponent("ai-usage-bar-\(release.version).dmg")
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    destination = downloads.appendingPathComponent("ai-usage-bar-\(release.version)-\(UUID().uuidString.prefix(8)).dmg")
+                }
+                try dmg.write(to: destination, options: .atomic)
+                let quarantine = "0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));AI%20Usage%20Bar;\(release.url.absoluteString)"
+                let markQuarantine = Process()
+                markQuarantine.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+                markQuarantine.arguments = ["-w", "com.apple.quarantine", quarantine, destination.path]
+                try markQuarantine.run()
+                markQuarantine.waitUntilExit()
+                guard markQuarantine.terminationStatus == 0 else {
+                    try? FileManager.default.removeItem(at: destination)
+                    throw NSError(domain: "ai-usage-bar", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not preserve macOS quarantine checks on the downloaded DMG."])
+                }
+                result = .success(destination)
+            } catch {
+                result = .failure(error)
+            }
+            DispatchQueue.main.async {
+                self.updateCheckInProgress = false
+                self.updateProgressLabel = "Checking for Updates…"
+                self.render()
+                switch result {
+                case .success(let file):
+                    NSWorkspace.shared.activateFileViewerSelecting([file])
+                    _ = self.showUpdateAlert(title: "Update downloaded", message: "The DMG is selected in Downloads. Quit AI Usage Bar, open the DMG, and drag its app into Applications, replacing the old copy. macOS may ask you to approve the new version because it isn't signed or notarized.", buttons: ["OK"])
+                case .failure(let error):
+                    _ = self.showUpdateAlert(title: "Download failed", message: error.localizedDescription, buttons: ["OK"])
+                }
+            }
+        }
+    }
 
     func render() {
         func fill(_ used: Double?) -> Double? { percentageLeft(used, showingUsed: showUsed) }
@@ -309,10 +487,52 @@ final class Bar: NSObject {
             menu.addItem(withTitle: status + staleNote, action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
-        for (title, sel, key) in [("Refresh", #selector(refresh), "r"), ("Open config…", #selector(openConfig), ","),
-                                  ("Reload config", #selector(reload), ""), ("Quit", #selector(quit), "q")] {
-            menu.addItem(withTitle: title, action: sel, keyEquivalent: key).target = self
+        let settings = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        for key in allProviders {
+            let option = NSMenuItem(title: providers[key]!.name, action: #selector(toggleProvider(_:)), keyEquivalent: "")
+            option.target = self
+            option.representedObject = key
+            option.state = keys.contains(key) ? .on : .off
+            submenu.addItem(option)
         }
+        submenu.addItem(.separator())
+        let logoOption = NSMenuItem(title: "Show provider logos", action: #selector(toggleLogos(_:)), keyEquivalent: "")
+        logoOption.target = self
+        logoOption.state = logos ? .on : .off
+        submenu.addItem(logoOption)
+        submenu.addItem(.separator())
+        let display = NSMenuItem(title: "Bars show remaining", action: nil, keyEquivalent: "")
+        let displayMenu = NSMenu()
+        for (title, mode) in [("Remaining", "left"), ("Used", "used")] {
+            let option = NSMenuItem(title: title, action: #selector(setShowMode(_:)), keyEquivalent: "")
+            option.target = self
+            option.representedObject = mode
+            option.state = (showUsed == (mode == "used")) ? .on : .off
+            displayMenu.addItem(option)
+        }
+        submenu.setSubmenu(displayMenu, for: display)
+        submenu.addItem(display)
+        let interval = NSMenuItem(title: "Refresh interval", action: nil, keyEquivalent: "")
+        let intervalMenu = NSMenu()
+        for seconds in [60, 120, 300, 600, 900] {
+            let option = NSMenuItem(title: "Every \(seconds / 60) min", action: #selector(setRefreshInterval(_:)), keyEquivalent: "")
+            option.target = self
+            option.tag = seconds
+            option.state = (preferences.object(forKey: "refreshSeconds") as? Double ?? 300) == Double(seconds) ? .on : .off
+            intervalMenu.addItem(option)
+        }
+        submenu.setSubmenu(intervalMenu, for: interval)
+        submenu.addItem(interval)
+        menu.setSubmenu(submenu, for: settings)
+        menu.addItem(settings)
+        menu.addItem(withTitle: "Refresh", action: #selector(refresh), keyEquivalent: "r").target = self
+        let updates = NSMenuItem(title: updateCheckInProgress ? updateProgressLabel : "Check for Updates…",
+                                 action: #selector(checkForUpdates), keyEquivalent: "")
+        updates.target = self
+        updates.isEnabled = !updateCheckInProgress
+        menu.addItem(updates)
+        menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q").target = self
         item?.button?.image = barsIcon(readings, logos: logos)
         item?.button?.imagePosition = .imageLeft
         let next = nextAvailableAcrossProviders(keys.map { last[$0] })
@@ -360,6 +580,16 @@ case "--test":
     let missingReset = UsageSnapshot(five: UsageWindow(used: 100, resetAt: nil), week: open, now: now)
     check(missingReset.nextAvailable == nil, "do not invent next use when an exhausted window has no reset")
     check(resetDate("4600") == sessionReset, "numeric reset date string")
+    check(versionIsValid("1.2.3") && !versionIsValid("v1.2.3") && !versionIsValid("1.2"), "strict release version")
+    check(isNewerVersion("v0.10.0", than: "0.9.9") && !isNewerVersion("v0.1.0", than: "0.1.0"), "numeric release ordering")
+    let releaseJSON = #"{"tag_name":"v0.2.0","assets":[{"name":"ai-usage-bar-0.2.0.dmg","browser_download_url":"https://github.com/rubenprietodiaz/ai-usage-bar/releases/download/v0.2.0/ai-usage-bar-0.2.0.dmg","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":1234}]}"#
+    if case .available(let release) = parseLatestRelease(Data(releaseJSON.utf8), current: "0.1.0") {
+        check(release.version == "0.2.0" && release.url.scheme == "https" && release.size == 1234 && release.sha256 == String(repeating: "a", count: 64), "valid update release parse")
+    } else { check(false, "valid update release parse") }
+    let hostileJSON = releaseJSON.replacingOccurrences(of: "https://github.com/", with: "https://evil.example/")
+    if case .failed = parseLatestRelease(Data(hostileJSON.utf8), current: "0.1.0") {} else { check(false, "reject external asset host") }
+    let malformedDigest = releaseJSON.replacingOccurrences(of: String(repeating: "a", count: 64), with: "bad")
+    if case .failed = parseLatestRelease(Data(malformedDigest.utf8), current: "0.1.0") {} else { check(false, "reject malformed SHA-256") }
 
     print("ok")
 case "--png":  // dump an 8x preview of the icon
