@@ -11,10 +11,18 @@ A full bar means 100 % left; it shrinks as you spend it. The icon is a template 
 
 ## Requirements
 
-* macOS with the Xcode Command Line Tools (`xcode-select --install`), which provide `swiftc`
-* A Claude subscription signed in to Claude Code (`claude`, then `/login`) and/or a ChatGPT subscription signed in to the Codex CLI (`codex login`)
+* macOS 13 or later (the GitHub DMG is universal for Apple Silicon and Intel)
+* For usage readings, sign in to Claude Code (`claude`, then `/login`) and/or Codex CLI (`codex login`) first. The source build additionally needs Xcode Command Line Tools (`xcode-select --install`).
 
 ## Install
+
+### Download
+
+Download `ai-usage-bar-0.1.0.dmg` from [GitHub Releases](https://github.com/rubenprietodiaz/ai-usage-bar/releases), open it and drag **AI Usage Bar.app** to **Applications**. Sign in to the official Claude Code and/or Codex CLI first, then launch the app from Applications. For Claude, choose **Always Allow** if macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. To start the app at login, add it under **System Settings → General → Login Items**.
+
+This build is not signed or notarized. If macOS blocks the first launch, Control-click the app in Applications, choose **Open**, then choose **Open** again. You only need to do this once.
+
+### Build from source
 
 ```sh
 git clone https://github.com/rubenprietodiaz/ai-usage-bar && cd ai-usage-bar

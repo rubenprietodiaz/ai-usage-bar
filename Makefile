@@ -1,4 +1,5 @@
 PREFIX ?= $(HOME)/.local
+VERSION ?= 0.1.0
 AGENT  := $(HOME)/Library/LaunchAgents/com.github.ai-usage-bar.plist
 
 build:
@@ -22,4 +23,7 @@ login: install
 logout:
 	launchctl bootout gui/$$(id -u) $(AGENT) 2>/dev/null; rm -f $(AGENT)
 
-.PHONY: build test install login logout
+dmg:
+	./scripts/package-dmg.sh $(VERSION)
+
+.PHONY: build test install login logout dmg
