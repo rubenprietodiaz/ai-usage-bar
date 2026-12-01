@@ -1,5 +1,5 @@
 PREFIX ?= $(HOME)/.local
-VERSION ?= 0.1.3
+VERSION ?= 0.1.4
 AGENT  := $(HOME)/Library/LaunchAgents/com.github.ai-usage-bar.plist
 
 build:

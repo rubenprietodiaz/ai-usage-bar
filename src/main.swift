@@ -227,6 +227,11 @@ func countdown(_ interval: TimeInterval, unit: String = "auto") -> String {
     }
 }
 
+func validCountdownUnit(_ value: String?) -> String {
+    guard let value, ["auto", "minutes", "hours", "days"].contains(value) else { return "auto" }
+    return value
+}
+
 func hasActiveCountdown(_ s: UsageSnapshot, now: Date = Date()) -> Bool {
     s.limited && (s.nextAvailable.map { $0 > now } ?? false)
 }
@@ -262,8 +267,7 @@ func loadConfig() -> [String: Any] {
         "refreshSeconds": preferences.object(forKey: "refreshSeconds") as? Double ?? 300,
         "showLogos": preferences.object(forKey: "showLogos") as? Bool ?? true,
         "show": preferences.string(forKey: "show") ?? "left",
-        "countdownUnit": ["auto", "minutes", "hours", "days"].contains(preferences.string(forKey: "countdownUnit") ?? "auto")
-            ? preferences.string(forKey: "countdownUnit")! : "auto"
+        "countdownUnit": validCountdownUnit(preferences.string(forKey: "countdownUnit"))
     ]
 }
 
@@ -612,6 +616,8 @@ case "--test":
     check(nextUseText(blocked, now: now, unit: "hours") == "Next use in 1.0 h (5 h)", "countdown hours preference")
     check(nextUseText(blocked, now: now, unit: "days") == "Next use in 0.1 d (5 h)", "countdown days preference")
     check(countdown(-1) == "now" && countdown(90_000) == "1d 1h", "countdown edges")
+    check(validCountdownUnit(nil) == "auto" && validCountdownUnit("invalid") == "auto" && validCountdownUnit("hours") == "hours",
+          "safe countdown unit defaults")
     check(brandMarks["claude"]?.size.width == 50 && brandMarks["codex"]?.size.width == 64, "embedded brand marks")
     let reordered = codexWindows(["primary_window": ["used_percent": 12, "limit_window_seconds": 604_800, "reset_at": 10_000],
                                   "secondary_window": ["used_percent": 70, "limit_window_seconds": 18_000, "reset_after_seconds": 3_600]], now: now)

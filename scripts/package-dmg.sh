@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-0.1.3}"
+VERSION="${1:-0.1.4}"
 NAME="ai-usage-bar"
 STAGE="$ROOT/build/dmg-stage"
 APP="$STAGE/$NAME.app"
