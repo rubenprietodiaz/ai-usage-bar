@@ -18,7 +18,7 @@ A full bar means 100 % left; it shrinks as you spend it. The icon is a template 
 
 ### Download
 
-Download the latest `ai-usage-bar-<version>.dmg` from [GitHub Releases](https://github.com/rubenprietodiaz/ai-usage-bar/releases), open it and drag **AI Usage Bar.app** to **Applications**. Sign in to the official Claude Code and/or Codex CLI first, then launch the app from Applications. For Claude, choose **Always Allow** if macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. To start the app at login, add it under **System Settings → General → Login Items**.
+Download the latest `ai-usage-bar-<version>.dmg` from [GitHub Releases](https://github.com/rubenprietodiaz/ai-usage-bar/releases), open it and drag **AI Usage Bar.app** to **Applications**. The bundle contains the supplied Light artwork as its app icon and the matching Dark artwork as a separate resource. Sign in to the official Claude Code and/or Codex CLI first, then launch the app from Applications. For Claude, choose **Always Allow** if macOS asks whether `security` may read the `Claude Code-credentials` Keychain item. To start the app at login, add it under **System Settings → General → Login Items**.
 
 This build is not signed or notarized. If macOS blocks the first launch, Control-click the app in Applications, choose **Open**, then choose **Open** again. You only need to do this once.
 
@@ -64,7 +64,7 @@ ai-usage-bar --print claude    # CL 100·2
 make test     # logic checks + renders the icon to /tmp/rings.png
 ```
 
-The build embeds both transparent PNG brand marks into the executable, so the installed app remains a single binary with no runtime asset dependencies. The third-party marks are product trademarks and are not covered by the MIT license.
+The build embeds both transparent PNG provider marks into the executable. The app bundle also contains the supplied Light app icon and its Dark artwork (`AppIcon-Dark.icns`); the Light one is the default bundle icon. The third-party provider marks are product trademarks and are not covered by the MIT license.
 
 ## License
 

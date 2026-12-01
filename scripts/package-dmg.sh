@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-0.1.1}"
+VERSION="${1:-0.1.2}"
 NAME="ai-usage-bar"
 STAGE="$ROOT/build/dmg-stage"
 APP="$STAGE/$NAME.app"
@@ -18,8 +18,24 @@ lipo -create "$ROOT/build/$NAME-arm64" "$ROOT/build/$NAME-x86_64" \
     -output "$ROOT/build/$NAME-universal"
 
 rm -rf "$STAGE"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "$ROOT/build/$NAME-universal" "$APP/Contents/MacOS/$NAME"
+
+make_icns() {
+    local source="$1" output="$2"
+    local set="$ROOT/build/$(basename "$output" .icns).iconset"
+    rm -rf "$set"
+    mkdir -p "$set"
+    for size in 16 32 128 256 512; do
+        sips -s format png -z "$size" "$size" "$source" --out "$set/icon_${size}x${size}.png" >/dev/null
+        local doubled=$((size * 2))
+        sips -s format png -z "$doubled" "$doubled" "$source" --out "$set/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil --convert icns --output "$output" "$set"
+}
+
+make_icns "$ROOT/src/assets/app-icon-light.png" "$APP/Contents/Resources/AppIcon.icns"
+make_icns "$ROOT/src/assets/app-icon-dark.png" "$APP/Contents/Resources/AppIcon-Dark.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -30,6 +46,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>$NAME</string>
     <key>CFBundleIdentifier</key><string>com.github.rubenprietodiaz.ai-usage-bar</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleName</key><string>AI Usage Bar</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -44,7 +61,7 @@ PLIST
 cat > "$STAGE/Install instructions.txt" <<'TEXT'
 AI Usage Bar
 
-1. Drag AI Usage Bar.app into Applications.
+1. Drag AI Usage Bar.app into Applications. The bundle includes the custom Light icon and its matching Dark artwork.
 2. Sign in with the official Claude Code and/or Codex CLI first; the app reads their existing local credentials.
 3. Open AI Usage Bar from Applications. Its icon appears in the menu bar.
 4. Use Settings in the menu bar app to configure providers, logos, values, and refresh interval.
