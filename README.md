@@ -7,7 +7,7 @@ One menu bar icon, with Claude and Codex shown side by side. Each has its app's 
 * **top bar**: the 5-hour window
 * **bottom bar**: the weekly window
 
-A full bar means 100 % left; it shrinks as you spend it. The icon is a template image, so macOS draws it black or white to match the menu bar. Click it for exact numbers, refresh, and settings. In a provider menu, if both its 5-hour and weekly windows are exhausted, the reset is the later one, since both must clear.
+A full bar means 100 % left; it shrinks as you spend it. The icon is a template image, so macOS draws it black or white to match the menu bar. Click it for exact numbers, refresh, and settings. When recent readings predict a limit will run out before its reset, the menu-bar label shows **⚠** and that provider is marked **⚠ Stress**; the menu shows the estimated time to limit and reset. Otherwise it shows **Pace OK** with both times. Forecasts appear after at least 10 minutes of local readings. In a provider menu, if both its 5-hour and weekly windows are exhausted, the reset is the later one, since both must clear.
 
 ## Requirements
 
@@ -55,7 +55,8 @@ ai-usage-bar --print claude    # CL 100·2
 * **Rate limits.** Anthropic's usage endpoint answers HTTP 429 if polled too often. On any failed refresh the app keeps the last good reading (tooltip says so) and tries again at the next interval; don't set `refreshSeconds` too low.
 * **Updates require an app bundle in Applications.** The menu checker works for the DMG-installed `.app`, not the source-build binary launched directly from a terminal.
 * **Any failure looks the same** (`?` / empty bars). Run `ai-usage-bar --print` in a terminal to see the error on stderr.
-* The numbers are account-wide, so they include usage outside the CLIs.
+* The numbers are account-wide, so they include usage outside the CLIs. Pace forecasts are projections from recent account-wide quota readings, not per-prompt costs or guarantees.
+* Pace samples (provider, time, used percentage, reset time) are stored locally in macOS preferences for up to seven days; no conversation content is collected.
 * Not affiliated with Anthropic or OpenAI.
 
 ## Development

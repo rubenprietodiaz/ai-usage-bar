@@ -61,6 +61,68 @@ struct UsageSnapshot {
     }
 }
 
+struct UsageSample: Codable {
+    let date: Date
+    let used: Double
+    let resetAt: Date?
+}
+
+struct PaceForecast {
+    let emptyAt: Date
+    let resetAt: Date
+
+    var stressed: Bool { emptyAt < resetAt }
+}
+
+func paceForecast(_ samples: [UsageSample], now: Date = Date()) -> PaceForecast? {
+    let recent = samples.filter { now.timeIntervalSince($0.date) >= 0 && now.timeIntervalSince($0.date) <= 90 * 60 }
+    guard let latest = recent.last, now.timeIntervalSince(latest.date) <= 30 * 60,
+          latest.used < 100, let resetAt = latest.resetAt, resetAt > now else { return nil }
+    let points = recent.filter { sample in
+        guard let reset = sample.resetAt else { return false }
+        return abs(reset.timeIntervalSince(resetAt)) <= 15 * 60
+    }
+    guard let first = points.first, points.count >= 2 else { return nil }
+    let elapsed = latest.date.timeIntervalSince(first.date)
+    guard elapsed >= 10 * 60, latest.used - first.used >= 0.5 else { return nil }
+
+    let xs = points.map { $0.date.timeIntervalSince(first.date) }
+    let ys = points.map(\.used)
+    let meanX = xs.reduce(0, +) / Double(xs.count)
+    let meanY = ys.reduce(0, +) / Double(ys.count)
+    let variance = xs.reduce(0) { $0 + pow($1 - meanX, 2) }
+    guard variance > 0 else { return nil }
+    let rate = zip(xs, ys).reduce(0) { $0 + ($1.0 - meanX) * ($1.1 - meanY) } / variance
+    guard rate > 0 else { return nil }
+
+    let secondsToEmpty = (100 - latest.used) / rate
+    return PaceForecast(emptyAt: latest.date.addingTimeInterval(secondsToEmpty), resetAt: resetAt)
+}
+
+func paceText(_ window: String, _ forecast: PaceForecast, now: Date = Date(), unit: String = "auto") -> String {
+    if forecast.stressed {
+        return "⚠ Stress — \(window) limit in \(countdown(forecast.emptyAt.timeIntervalSince(now), unit: unit)); resets in \(countdown(forecast.resetAt.timeIntervalSince(now), unit: unit))"
+    }
+    return "Pace OK — limit in \(countdown(forecast.emptyAt.timeIntervalSince(now), unit: unit)); resets in \(countdown(forecast.resetAt.timeIntervalSince(now), unit: unit))"
+}
+
+func appendPaceSample(_ sample: UsageSample, to history: [UsageSample], now: Date) -> [UsageSample]? {
+    var history = history
+    if let previous = history.last {
+        let resetChanged: Bool
+        if let oldReset = previous.resetAt, let newReset = sample.resetAt {
+            // Allow polling jitter at the 15-minute setting; a real reset moves the deadline by hours or days.
+            resetChanged = abs(oldReset.timeIntervalSince(newReset)) > 30 * 60
+        } else {
+            resetChanged = (previous.resetAt == nil) != (sample.resetAt == nil)
+        }
+        if resetChanged { history.removeAll() }
+    }
+    if let previous = history.last, now.timeIntervalSince(previous.date) < 60 { return nil }
+    history.append(sample)
+    return Array(history.filter { now.timeIntervalSince($0.date) >= 0 && now.timeIntervalSince($0.date) <= 7 * 24 * 3600 }.suffix(600))
+}
+
 func resetDate(_ value: Any?) -> Date? {
     if let n = number(value) { return Date(timeIntervalSince1970: n) }
     guard let text = value as? String else { return nil }
@@ -330,6 +392,10 @@ final class Bar: NSObject {
     var timer: Timer?
     var countdownTimer: Timer?
     var last: [String: UsageSnapshot] = [:]  // last good reading per provider, kept when a refresh fails (e.g. HTTP 429)
+    var paceSamples: [String: [UsageSample]] = {
+        guard let data = preferences.data(forKey: "paceSamples.v1") else { return [:] }
+        return (try? JSONDecoder().decode([String: [UsageSample]].self, from: data)) ?? [:]
+    }()
     var stale: Set<String> = []
     var updateCheckInProgress = false
     var updateProgressLabel = "Checking for Updates…"
@@ -363,10 +429,28 @@ final class Bar: NSObject {
             let data = fetch(keys)
             DispatchQueue.main.async {
                 self.stale = []
-                for (k, v) in data { self.last[k] = v }
+                for (k, v) in data {
+                    self.last[k] = v
+                    self.recordPaceSamples(k, v)
+                }
                 for key in keys where data[key] == nil && self.last[key] != nil { self.stale.insert(key) }
                 self.render()
             }
+        }
+    }
+
+    func recordPaceSamples(_ provider: String, _ snapshot: UsageSnapshot, now: Date = Date()) {
+        var changed = false
+        for (window, reading) in [("five", snapshot.five), ("week", snapshot.week)] {
+            guard let used = reading.used, used.isFinite, (0...100).contains(used) else { continue }
+            let key = "\(provider):\(window)"
+            let sample = UsageSample(date: now, used: used, resetAt: reading.resetAt)
+            guard let samples = appendPaceSample(sample, to: paceSamples[key] ?? [], now: now) else { continue }
+            paceSamples[key] = samples
+            changed = true
+        }
+        if changed, let data = try? JSONEncoder().encode(paceSamples) {
+            preferences.set(data, forKey: "paceSamples.v1")
         }
     }
 
@@ -504,10 +588,17 @@ final class Bar: NSObject {
         let menu = NSMenu()
         var readings: [Reading] = []
         var tips: [String] = []
+        var anyStress = false
         for key in keys {
             let snapshot = last[key]
             let five = fill(snapshot?.five.used), week = fill(snapshot?.week.used)
             let name = providers[key]!.name
+            let forecasts: [(String, PaceForecast)] = [
+                ("5 h", paceForecast(paceSamples["\(key):five"] ?? [])),
+                ("Week", paceForecast(paceSamples["\(key):week"] ?? []))
+            ].compactMap { window, forecast in forecast.map { (window, $0) } }
+            let providerStress = forecasts.contains { $0.1.stressed }
+            anyStress = anyStress || providerStress
             let reset = snapshot?.nextAvailable
             let locked = snapshot.map { hasActiveCountdown($0) } ?? false
             readings.append(Reading(key: key, five: five, week: week, limited: locked,
@@ -515,11 +606,21 @@ final class Bar: NSObject {
             let status = snapshot.map { nextUseText($0, unit: countdownUnit) } ?? "Usage unavailable"
             let staleNote = stale.contains(key) ? " · last reading" : ""
             tips.append("\(name): \(status)\(staleNote)")
+            for (window, forecast) in forecasts {
+                let line = paceText(window, forecast, unit: countdownUnit)
+                tips.append("\(name): \(line)")
+            }
             if menu.items.count > 0 { menu.addItem(.separator()) }
-            menu.addItem(withTitle: name, action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: name + (providerStress ? " ⚠" : ""), action: nil, keyEquivalent: "")
             menu.addItem(withTitle: "5 h: \(text(fill(snapshot?.five.used)))", action: nil, keyEquivalent: "")
             menu.addItem(withTitle: "Week: \(text(fill(snapshot?.week.used)))", action: nil, keyEquivalent: "")
             menu.addItem(withTitle: status + staleNote, action: nil, keyEquivalent: "")
+            for (window, forecast) in forecasts {
+                menu.addItem(withTitle: paceText(window, forecast, unit: countdownUnit), action: nil, keyEquivalent: "")
+            }
+            if forecasts.isEmpty, snapshot?.five.used != nil || snapshot?.week.used != nil {
+                menu.addItem(withTitle: "Pace estimate appears after enough local usage readings", action: nil, keyEquivalent: "")
+            }
         }
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
@@ -581,7 +682,7 @@ final class Bar: NSObject {
         menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q").target = self
         item?.button?.image = barsIcon(readings, logos: logos)
         item?.button?.imagePosition = .imageLeft
-        item?.button?.title = ""
+        item?.button?.title = anyStress ? " ⚠" : ""
         item?.button?.toolTip = tips.joined(separator: "\n")
         item?.menu = menu
     }
@@ -618,6 +719,37 @@ case "--test":
     check(countdown(-1) == "now" && countdown(90_000) == "1d 1h", "countdown edges")
     check(validCountdownUnit(nil) == "auto" && validCountdownUnit("invalid") == "auto" && validCountdownUnit("hours") == "hours",
           "safe countdown unit defaults")
+    let paceNow = Date(timeIntervalSince1970: 20_000)
+    let paceReset = paceNow.addingTimeInterval(3 * 3600)
+    let stressed = [UsageSample(date: paceNow.addingTimeInterval(-20 * 60), used: 20, resetAt: paceReset),
+                    UsageSample(date: paceNow.addingTimeInterval(-10 * 60), used: 50, resetAt: paceReset),
+                    UsageSample(date: paceNow, used: 80, resetAt: paceReset)]
+    let stressedForecast = paceForecast(stressed, now: paceNow)
+    check(stressedForecast?.stressed == true && abs(stressedForecast!.emptyAt.timeIntervalSince(paceNow) - 400) < 1,
+          "forecast high pace and exhaustion before reset")
+    check(paceText("5 h", stressedForecast!, now: paceNow) == "⚠ Stress — 5 h limit in 7m; resets in 3h 0m",
+          "visible high-pace warning includes exhaustion and reset estimates")
+    let sustainable = [UsageSample(date: paceNow.addingTimeInterval(-20 * 60), used: 40, resetAt: paceReset),
+                       UsageSample(date: paceNow.addingTimeInterval(-10 * 60), used: 41, resetAt: paceReset),
+                       UsageSample(date: paceNow, used: 42, resetAt: paceReset)]
+    check(paceForecast(sustainable, now: paceNow)?.stressed == false, "sustainable pace")
+    check(paceText("Week", paceForecast(sustainable, now: paceNow)!, now: paceNow) == "Pace OK — limit in 9h 40m; resets in 3h 0m",
+          "sustainable menu status")
+    check(paceForecast([stressed[0]], now: paceNow) == nil, "need multiple readings")
+    check(paceForecast([UsageSample(date: paceNow.addingTimeInterval(-5 * 60), used: 20, resetAt: paceReset), stressed[1]], now: paceNow) == nil,
+          "need at least ten minutes of readings")
+    check(paceForecast([stressed[0], stressed[1]], now: paceNow.addingTimeInterval(31 * 60)) == nil,
+          "ignore stale samples")
+    let jittered = [UsageSample(date: paceNow.addingTimeInterval(-20 * 60), used: 40, resetAt: paceReset),
+                    UsageSample(date: paceNow.addingTimeInterval(-10 * 60), used: 41, resetAt: paceReset.addingTimeInterval(-10 * 60))]
+    check(appendPaceSample(jittered[1], to: [jittered[0]], now: paceNow.addingTimeInterval(-10 * 60))?.count == 2,
+          "keep samples across reset timestamp jitter")
+    let actualReset = UsageSample(date: paceNow, used: 2, resetAt: paceReset.addingTimeInterval(5 * 3600))
+    check(appendPaceSample(actualReset, to: jittered, now: paceNow)?.count == 1,
+          "discard prior window after real reset")
+    check(paceForecast([UsageSample(date: paceNow.addingTimeInterval(-20 * 60), used: 20, resetAt: paceReset),
+                        UsageSample(date: paceNow.addingTimeInterval(-10 * 60), used: 20, resetAt: paceReset)], now: paceNow) == nil,
+          "flat usage has no exhaustion forecast")
     check(brandMarks["claude"]?.size.width == 50 && brandMarks["codex"]?.size.width == 64, "embedded brand marks")
     let reordered = codexWindows(["primary_window": ["used_percent": 12, "limit_window_seconds": 604_800, "reset_at": 10_000],
                                   "secondary_window": ["used_percent": 70, "limit_window_seconds": 18_000, "reset_after_seconds": 3_600]], now: now)
