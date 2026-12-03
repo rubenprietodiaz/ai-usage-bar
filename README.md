@@ -56,7 +56,7 @@ ai-usage-bar --print claude    # CL 100·2
 * **Updates require an app bundle in Applications.** The menu checker works for the DMG-installed `.app`, not the source-build binary launched directly from a terminal.
 * **Any failure looks the same** (`?` / empty bars). Run `ai-usage-bar --print` in a terminal to see the error on stderr.
 * The numbers are account-wide, so they include usage outside the CLIs. Pace forecasts are projections from recent account-wide quota readings, not per-prompt costs or guarantees.
-* Pace samples (provider, time, used percentage, reset time) are stored locally in macOS preferences for up to seven days; no conversation content is collected.
+* Pace samples (provider, time, used percentage, reset time) are stored locally in macOS preferences for up to seven days; no conversation content is collected. Open **Usage Graph…** for the measured line, dashed depletion projection, predicted limit time and reset marker.
 * Not affiliated with Anthropic or OpenAI.
 
 ## Development

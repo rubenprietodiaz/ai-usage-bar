@@ -6,6 +6,8 @@
 //   ai-usage-bar --test | --png       self-checks
 import Cocoa
 import CryptoKit
+import SwiftUI
+import Charts
 
 // MARK: data
 // Both endpoints are undocumented. Tokens are only refreshed by the CLIs themselves; when expired we
@@ -382,6 +384,156 @@ func barsIcon(_ readings: [Reading], logos: Bool) -> NSImage {
     return img
 }
 
+struct UsageChartPoint: Identifiable {
+    let id: String
+    let date: Date
+    let used: Double
+}
+
+func projectionPoints(from observed: [UsageChartPoint], forecast: PaceForecast?) -> [UsageChartPoint] {
+    guard let forecast, let latest = observed.last else { return [] }
+    return [
+        UsageChartPoint(id: "projection-start", date: latest.date, used: latest.used),
+        UsageChartPoint(id: "projection-end", date: forecast.emptyAt, used: 100)
+    ]
+}
+
+final class UsageGraphModel: ObservableObject {
+    @Published var samples: [String: [UsageSample]] = [:]
+    @Published var provider = allProviders[0]
+    @Published var window = "five"
+}
+
+struct UsageGraphView: View {
+    @ObservedObject var model: UsageGraphModel
+
+    private var name: String { providers[model.provider]?.name ?? model.provider }
+    private var windowName: String { model.window == "five" ? "5 h" : "Week" }
+    private var samples: [UsageSample] { model.samples["\(model.provider):\(model.window)"] ?? [] }
+    private var forecast: PaceForecast? { paceForecast(samples) }
+    private var observed: [UsageChartPoint] {
+        let now = Date()
+        guard let latest = samples.last else { return [] }
+        return samples.enumerated().compactMap { index, sample in
+            guard now.timeIntervalSince(sample.date) >= 0, now.timeIntervalSince(sample.date) <= 6 * 3600 else { return nil }
+            if let a = latest.resetAt, let b = sample.resetAt, abs(a.timeIntervalSince(b)) > 30 * 60 { return nil }
+            if (latest.resetAt == nil) != (sample.resetAt == nil) { return nil }
+            return UsageChartPoint(id: "observed-\(index)", date: sample.date, used: sample.used)
+        }
+    }
+    private var projection: [UsageChartPoint] { projectionPoints(from: observed, forecast: forecast) }
+    private var chartDomain: ClosedRange<Date> {
+        let now = Date()
+        let future = max(forecast?.emptyAt ?? now, samples.last?.resetAt ?? now)
+        let end = max(future, now.addingTimeInterval(3600))
+        let start = max(observed.first?.date ?? now.addingTimeInterval(-3600), now.addingTimeInterval(-6 * 3600))
+        return start < end ? start...end : now.addingTimeInterval(-3600)...now.addingTimeInterval(3600)
+    }
+    private var resetAt: Date? { samples.last?.resetAt }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(name) — \(windowName) quota")
+                .font(.title2.weight(.semibold))
+            HStack(spacing: 18) {
+                Picker("Provider", selection: $model.provider) {
+                    ForEach(allProviders, id: \.self) { key in Text(providers[key]!.name).tag(key) }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+                Picker("Window", selection: $model.window) {
+                    Text("5 h").tag("five")
+                    Text("Week").tag("week")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 190)
+                Spacer()
+            }
+            Chart {
+                RuleMark(y: .value("Limit", 100))
+                    .foregroundStyle(.secondary.opacity(0.55))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                ForEach(observed) { point in
+                    LineMark(x: .value("Time", point.date), y: .value("Used", point.used), series: .value("Series", "Observed"))
+                        .foregroundStyle(Color.accentColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                }
+                ForEach(projection) { point in
+                    LineMark(x: .value("Time", point.date), y: .value("Used", point.used), series: .value("Series", "Projection"))
+                        .foregroundStyle(forecast?.stressed == true ? Color.red : Color.orange)
+                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                }
+                if let resetAt, chartDomain.contains(resetAt) {
+                    RuleMark(x: .value("Reset", resetAt))
+                        .foregroundStyle(.secondary)
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                        .annotation(position: .top, alignment: .leading) {
+                            Text("Reset \(resetAt.formatted(date: .omitted, time: .shortened))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                }
+                if let forecast {
+                    PointMark(x: .value("Limit", forecast.emptyAt), y: .value("Used", 100))
+                        .foregroundStyle(forecast.stressed ? Color.red : Color.orange)
+                        .annotation(position: .top, alignment: .trailing) {
+                            Text("100 % · \(forecast.emptyAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption2).foregroundStyle(forecast.stressed ? Color.red : Color.orange)
+                        }
+                }
+            }
+            .chartXScale(domain: chartDomain)
+            .chartYScale(domain: 0...105)
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                if chartDomain.upperBound.timeIntervalSince(chartDomain.lowerBound) > 24 * 3600 {
+                    AxisValueLabel(format: .dateTime.weekday(.abbreviated).hour())
+                } else {
+                    AxisValueLabel(format: .dateTime.hour().minute())
+                }
+            } }
+            .chartYAxis { AxisMarks(values: [0, 50, 100]) { value in
+                AxisGridLine()
+                AxisValueLabel { if let percent = value.as(Int.self) { Text("\(percent) %") } }
+            } }
+            .frame(minHeight: 300)
+            Group {
+                if let forecast, forecast.stressed {
+                    Text("⚠ Estimated limit at \(forecast.emptyAt.formatted(date: .abbreviated, time: .shortened)); reset at \(forecast.resetAt.formatted(date: .abbreviated, time: .shortened)).")
+                        .foregroundStyle(.red)
+                } else if let forecast {
+                    Text("Estimated limit at \(forecast.emptyAt.formatted(date: .abbreviated, time: .shortened)), after reset at \(forecast.resetAt.formatted(date: .abbreviated, time: .shortened)); the projection beyond reset is hypothetical.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Collecting local readings; an estimate needs at least 10 minutes of usage data.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+        }
+        .padding(20)
+        .frame(minWidth: 720, minHeight: 460)
+        .navigationTitle("\(name) — \(windowName) Usage")
+    }
+}
+
+final class UsageGraphController {
+    let model = UsageGraphModel()
+    let window: NSWindow
+
+    init() {
+        let host = NSHostingController(rootView: UsageGraphView(model: model))
+        window = NSWindow(contentViewController: host)
+        window.title = "AI Usage Bar — Usage Graph"
+        window.setContentSize(NSSize(width: 780, height: 500))
+        window.styleMask.insert(.resizable)
+    }
+
+    func show(samples: [String: [UsageSample]]) {
+        model.samples = samples
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+}
+
 // MARK: app
 final class Bar: NSObject {
     var item: NSStatusItem?
@@ -392,6 +544,7 @@ final class Bar: NSObject {
     var timer: Timer?
     var countdownTimer: Timer?
     var last: [String: UsageSnapshot] = [:]  // last good reading per provider, kept when a refresh fails (e.g. HTTP 429)
+    var graphController: UsageGraphController?
     var paceSamples: [String: [UsageSample]] = {
         guard let data = preferences.data(forKey: "paceSamples.v1") else { return [:] }
         return (try? JSONDecoder().decode([String: [UsageSample]].self, from: data)) ?? [:]
@@ -490,6 +643,11 @@ final class Bar: NSObject {
     }
 
     @objc func quit() { NSApp.terminate(nil) }
+
+    @objc func showUsageGraph() {
+        if graphController == nil { graphController = UsageGraphController() }
+        graphController?.show(samples: paceSamples)
+    }
 
     func showUpdateAlert(title: String, message: String, buttons: [String]) -> Int {
         let alert = NSAlert()
@@ -623,6 +781,7 @@ final class Bar: NSObject {
             }
         }
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Usage Graph…", action: #selector(showUsageGraph), keyEquivalent: "g").target = self
         let settings = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
         let submenu = NSMenu()
         for key in allProviders {
@@ -680,6 +839,7 @@ final class Bar: NSObject {
         updates.isEnabled = !updateCheckInProgress
         menu.addItem(updates)
         menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q").target = self
+        graphController?.model.samples = paceSamples
         item?.button?.image = barsIcon(readings, logos: logos)
         item?.button?.imagePosition = .imageLeft
         item?.button?.title = anyStress ? " ⚠" : ""
@@ -727,6 +887,11 @@ case "--test":
     let stressedForecast = paceForecast(stressed, now: paceNow)
     check(stressedForecast?.stressed == true && abs(stressedForecast!.emptyAt.timeIntervalSince(paceNow) - 400) < 1,
           "forecast high pace and exhaustion before reset")
+    let observedPoints = stressed.map { UsageChartPoint(id: "\($0.date.timeIntervalSince1970)", date: $0.date, used: $0.used) }
+    let projectedPoints = projectionPoints(from: observedPoints, forecast: stressedForecast)
+    check(projectedPoints.count == 2 && projectedPoints[0].date == paceNow && projectedPoints[0].used == 80 &&
+          projectedPoints[1].date == stressedForecast!.emptyAt && projectedPoints[1].used == 100,
+          "dashed forecast connects latest reading to predicted 100 percent time")
     check(paceText("5 h", stressedForecast!, now: paceNow) == "⚠ Stress — 5 h limit in 7m; resets in 3h 0m",
           "visible high-pace warning includes exhaustion and reset estimates")
     let sustainable = [UsageSample(date: paceNow.addingTimeInterval(-20 * 60), used: 40, resetAt: paceReset),
